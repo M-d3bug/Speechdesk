@@ -32,13 +32,3 @@ Run unit tests:
 ```bash
 npx tsx --test src/utils/*.test.ts
 ```
-
-## GitHub Pages Deployment
-
-A GitHub Actions workflow is included at `.github/workflows/deploy.yml`.
-
-1. Push this repository to GitHub on the `main` branch.
-2. In your repository, go to **Settings → Pages**.
-3. Under **Build and deployment**, set **Source** to **GitHub Actions**.
-
-Each push to `main` builds with the correct repository base path and deploys automatically.
