@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   Globe,
+  LocateFixed,
   Pencil,
   Redo2,
   Replace,
@@ -31,6 +32,7 @@ import {
   formatClockShort,
   groupWordsIntoLines,
 } from '../utils/audioMath';
+import {computeFollowScrollTop, findActivePlaybackIndex} from '../utils/playbackSync';
 import {getLanguageDisplayName, normalizeWhisperLanguage} from '../utils/routing';
 import {
   findMatchingLineIndices,
@@ -156,8 +158,12 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
   const [replaceNotice, setReplaceNotice] = useState('');
   const [copied, setCopied] = useState(false);
   const [matchCursor, setMatchCursor] = useState(0);
+  const [autoFollow, setAutoFollow] = useState(true);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Map<number, HTMLDivElement | null>>(new Map());
+  const wordRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
+  const lastAutoFollowedRef = useRef<string>('');
   const lastResultIdRef = useRef<string>(result.id);
 
   useEffect(() => {
@@ -173,6 +179,11 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
     setReplaceNotice('');
     setCopied(false);
     setMatchCursor(0);
+    setAutoFollow(true);
+    lastAutoFollowedRef.current = '';
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
   }, [result.id]);
 
   useEffect(() => {
@@ -218,10 +229,95 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
       ? matchingLineIndices[matchCursor % matchingLineIndices.length]
       : -1;
   const hasPreciseTiming = result.timestampGranularity === 'word';
+  const activeLineIdx = useMemo(
+    () => findActivePlaybackIndex(lines, currentTimeSec, 0.1),
+    [lines, currentTimeSec],
+  );
+  const activeWordIdx = useMemo(
+    () => findActivePlaybackIndex(result.words, currentTimeSec, 0.05),
+    [result.words, currentTimeSec],
+  );
+
+  const scrollRowInsideContainer = (
+    el: HTMLElement | null | undefined,
+    behavior: ScrollBehavior = 'smooth',
+    anchorRatio = 0.32,
+    force = false,
+  ) => {
+    const container = scrollContainerRef.current;
+    if (!container || !el) return;
+    const itemTop =
+      el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+    const itemHeight = el.getBoundingClientRect().height;
+    if (force) {
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const target = Math.max(
+        0,
+        Math.min(maxScroll, Math.round(itemTop - container.clientHeight * anchorRatio)),
+      );
+      container.scrollTo({top: target, behavior});
+      return;
+    }
+    const nextTop = computeFollowScrollTop(
+      itemTop,
+      itemHeight,
+      container.clientHeight,
+      container.scrollTop,
+      container.scrollHeight,
+      anchorRatio,
+    );
+    if (nextTop !== null) {
+      container.scrollTo({top: nextTop, behavior});
+    }
+  };
+
+  useEffect(() => {
+    if (result.mode !== 'transcribe' || !autoFollow || isEditing || searchQuery.trim()) return;
+    const activeIdx = transcriptView === 'words' ? activeWordIdx : activeLineIdx;
+    if (activeIdx < 0) return;
+    const followKey = `${transcriptView}:${activeIdx}`;
+    if (lastAutoFollowedRef.current === followKey) return;
+    lastAutoFollowedRef.current = followKey;
+    const targetEl =
+      transcriptView === 'words'
+        ? wordRefs.current.get(activeIdx)
+        : lineRefs.current.get(activeIdx);
+    scrollRowInsideContainer(targetEl, 'smooth', 0.32, false);
+  }, [result.mode, transcriptView, activeLineIdx, activeWordIdx, autoFollow, isEditing, searchQuery]);
 
   useEffect(() => {
     setMatchCursor(0);
   }, [searchQuery]);
+
+  const handleToggleAutoFollow = () => {
+    setAutoFollow((prev) => {
+      const next = !prev;
+      if (next) {
+        lastAutoFollowedRef.current = '';
+        const activeIdx = transcriptView === 'words' ? activeWordIdx : activeLineIdx;
+        if (activeIdx >= 0) {
+          const targetEl =
+            transcriptView === 'words'
+              ? wordRefs.current.get(activeIdx)
+              : lineRefs.current.get(activeIdx);
+          scrollRowInsideContainer(targetEl, 'smooth', 0.32, true);
+        }
+      }
+      return next;
+    });
+  };
+
+  const pauseAutoFollowOnManualScroll = () => {
+    if (autoFollow) {
+      setAutoFollow(false);
+    }
+  };
+
+  const handleSeekAndFollow = (sec: number) => {
+    setAutoFollow(true);
+    lastAutoFollowedRef.current = '';
+    onSeek(sec);
+  };
 
   const jumpToMatch = (delta: number) => {
     if (!matchingLineIndices.length) return;
@@ -231,8 +327,9 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
     const lineIdx = matchingLineIndices[nextCursor];
     const line = lines[lineIdx];
     if (line) {
+      setAutoFollow(false);
       onSeek(line.start);
-      lineRefs.current.get(lineIdx)?.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+      scrollRowInsideContainer(lineRefs.current.get(lineIdx), 'smooth', 0.35, true);
     }
   };
 
@@ -670,9 +767,12 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
       )}
 
       {result.mode === 'transcribe' && (
-        <div>
+        <div
+          data-testid="transcript-window"
+          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] overflow-hidden flex flex-col max-h-[560px] lg:h-[calc(100vh-228px)] lg:min-h-[440px] lg:max-h-[700px]"
+        >
           {result.words.length > 0 && (
-            <div className="sticky top-[var(--header-h,64px)] z-20 -mx-1 px-1 py-2.5 bg-[var(--canvas)] border-b border-[var(--border)] space-y-2">
+            <div className="shrink-0 z-10 px-3 py-2.5 bg-[var(--surface)] border-b border-[var(--border)] space-y-2">
               <div className="flex flex-wrap items-center gap-1">
                 <div
                   role="group"
@@ -955,6 +1055,22 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                       {isEditing ? 'Done editing' : 'Edit text'}
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    aria-pressed={autoFollow}
+                    aria-label={autoFollow ? 'Auto-follow playback is on' : 'Resume auto-follow playback'}
+                    title={autoFollow ? 'Subtitles follow playback (click to pause)' : 'Click to follow active subtitle during playback'}
+                    onClick={handleToggleAutoFollow}
+                    className={`swiss-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                      autoFollow
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]'
+                        : 'bg-[var(--surface-muted)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <LocateFixed className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                    Follow
+                  </button>
                 </div>
               </div>
 
@@ -1006,42 +1122,51 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
             </div>
           )}
 
-          {showSpeakers && speakers.length > 0 && onUpdateSpeakerNames && (
-            <div className="swiss-reveal mt-3 bg-[var(--surface-muted)] border border-[var(--border)] rounded-md px-3.5 py-2.5 flex flex-wrap items-center gap-3">
-              {speakers.map((spk) => (
-                <label
-                  key={spk}
-                  className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]"
-                >
-                  <span className="font-mono-nums whitespace-nowrap">Speaker {spk}</span>
-                  <input
-                    type="text"
-                    aria-label={`Rename Speaker ${spk}`}
-                    placeholder={`Speaker ${spk}`}
-                    value={result.speakerNames?.[spk] ?? ''}
-                    onChange={(e) => handleSpeakerNameChange(spk, e.target.value)}
-                    className="w-32 px-2 py-1 text-xs bg-[var(--surface)] border border-[var(--border-strong)] rounded text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
-                  />
-                </label>
-              ))}
-            </div>
-          )}
+          <div
+            ref={scrollContainerRef}
+            data-testid="transcript-scroll-area"
+            onWheel={pauseAutoFollowOnManualScroll}
+            onTouchMove={pauseAutoFollowOnManualScroll}
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 py-1.5"
+          >
+            {showSpeakers && speakers.length > 0 && onUpdateSpeakerNames && (
+              <div className="swiss-reveal mb-2 mx-1 bg-[var(--surface-muted)] border border-[var(--border)] rounded-md px-3.5 py-2.5 flex flex-wrap items-center gap-3">
+                {speakers.map((spk) => (
+                  <label
+                    key={spk}
+                    className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]"
+                  >
+                    <span className="font-mono-nums whitespace-nowrap">Speaker {spk}</span>
+                    <input
+                      type="text"
+                      aria-label={`Rename Speaker ${spk}`}
+                      placeholder={`Speaker ${spk}`}
+                      value={result.speakerNames?.[spk] ?? ''}
+                      onChange={(e) => handleSpeakerNameChange(spk, e.target.value)}
+                      className="w-32 px-2 py-1 text-xs bg-[var(--surface)] border border-[var(--border-strong)] rounded text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
 
-          <div className={result.words.length === 0 ? 'border-t border-[var(--border)] mt-3' : 'mt-1'}>
             {result.words.length === 0 ? (
-              <p className="py-6 text-sm text-[var(--ink-muted)]">No speech segments detected.</p>
+              <p className="py-10 text-center text-sm text-[var(--ink-muted)]">No speech segments detected.</p>
             ) : transcriptView === 'words' ? (
               <div className="divide-y divide-[var(--border)]">
                 {result.words.map((w, idx) => {
-                  const isActive =
-                    currentTimeSec >= w.start && currentTimeSec < Math.max(w.start + 0.05, w.end);
+                  const isActive = idx === activeWordIdx;
                   return (
                     <button
                       key={`${w.start}-${idx}`}
+                      ref={(el) => {
+                        wordRefs.current.set(idx, el);
+                      }}
                       type="button"
-                      onClick={() => onSeek(w.start)}
+                      data-active={isActive ? 'true' : undefined}
+                      onClick={() => handleSeekAndFollow(w.start)}
                       className={`w-full text-left grid grid-cols-[156px_1fr] gap-4 px-2.5 py-2 hover:bg-[var(--surface-hover)] transition-colors items-baseline rounded ${
-                        isActive ? 'bg-[var(--active-row)]' : ''
+                        isActive ? 'bg-[var(--active-row)] ring-1 ring-inset ring-[var(--accent-border)]' : ''
                       }`}
                     >
                       <span className="font-mono-nums text-xs text-[var(--ink-muted)] whitespace-nowrap">
@@ -1062,9 +1187,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
             ) : (
               <div className="divide-y divide-[var(--border)]">
                 {lines.map((line, idx) => {
-                  const lineActive =
-                    currentTimeSec >= line.start &&
-                    currentTimeSec < Math.max(line.start + 0.1, line.end);
+                  const lineActive = idx === activeLineIdx;
                   const isSearchHit = matchingLineSet.has(idx);
                   const isCurrentMatch = activeMatchLineIdx === idx;
                   const speakerText =
@@ -1078,7 +1201,8 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                       ref={(el) => {
                         lineRefs.current.set(idx, el);
                       }}
-                      className={`scroll-mt-[220px] grid grid-cols-1 sm:grid-cols-[148px_1fr] gap-1.5 sm:gap-4 px-2.5 py-3 items-baseline transition-colors rounded ${
+                      data-active={lineActive ? 'true' : undefined}
+                      className={`grid grid-cols-1 sm:grid-cols-[148px_1fr] gap-1.5 sm:gap-4 px-2.5 py-3 items-baseline transition-colors rounded ${
                         isCurrentMatch
                           ? 'bg-[var(--highlight)]'
                           : lineActive
@@ -1091,7 +1215,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                       <div className="flex flex-wrap sm:flex-col items-baseline gap-x-2">
                         <button
                           type="button"
-                          onClick={() => onSeek(line.start)}
+                          onClick={() => handleSeekAndFollow(line.start)}
                           className="text-left font-mono-nums text-xs text-[var(--ink-muted)] hover:text-[var(--accent)] whitespace-nowrap"
                         >
                           {hasPreciseTiming
@@ -1127,7 +1251,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                                   <React.Fragment key={`${w.start}-${wi}`}>
                                     <button
                                       type="button"
-                                      onClick={() => onSeek(w.start)}
+                                      onClick={() => handleSeekAndFollow(w.start)}
                                       title={`${formatClockPrecise(w.start)} – ${formatClockPrecise(w.end)}`}
                                       className={`inline text-left rounded-sm transition-colors hover:text-[var(--accent)] ${
                                         wordActive

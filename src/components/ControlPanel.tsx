@@ -781,7 +781,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
 
           {statusText && (
-            <p role="status" className="text-xs text-[var(--ink-secondary)] font-mono-nums truncate">
+            <p role="status" className="text-xs text-[var(--ink-secondary)] font-mono-nums leading-relaxed break-words">
               {statusText}
             </p>
           )}

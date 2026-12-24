@@ -22,6 +22,12 @@ import {
   summarizeBatch,
 } from '../utils/batchQueue';
 import {
+  type CompletionNotificationInput,
+  type StageTiming,
+  formatElapsedCompact,
+  formatStageTimings,
+} from '../utils/notifications';
+import {
   WORKFLOW_STEP_LABELS,
   applyStepHandoff,
   computeStageWorkflowProgress,
@@ -51,6 +57,7 @@ interface UseMediaRunnerArgs {
   setActiveQueueId: React.Dispatch<React.SetStateAction<string | null>>;
   updateAudioPreview: (source?: Blob | File | null, originalSource?: Blob | File | null) => void;
   refreshStorageAndHistory: () => Promise<void>;
+  onJobComplete?: (info: CompletionNotificationInput) => void;
 }
 
 export function useMediaRunner({
@@ -74,6 +81,7 @@ export function useMediaRunner({
   setActiveQueueId,
   updateAudioPreview,
   refreshStorageAndHistory,
+  onJobComplete,
 }: UseMediaRunnerArgs) {
   const [isRunning, setIsRunning] = useState(false);
   const [activeRunLabel, setActiveRunLabel] = useState('');
@@ -102,7 +110,8 @@ export function useMediaRunner({
       if (queue.length === 0) return;
 
       const preset = mode === 'transcribe' ? getWorkflowPresetById(selectedPresetId) : null;
-      setActiveRunLabel(preset ? preset.label : activeToolLabel);
+      const runLabel = preset ? preset.label : activeToolLabel;
+      setActiveRunLabel(runLabel);
       const preSummary = summarizeBatch(queue, mode);
       const isBatch = queue.length > 1;
       const forceRerunAll = Boolean(preset) || !isBatch || preSummary.pendingForMode === 0;
@@ -114,6 +123,8 @@ export function useMediaRunner({
 
       let completedCount = 0;
       let failedCount = 0;
+      const runStartedAt = performance.now();
+      const stageTimings: StageTiming[] = [];
       const pcm16kMap = new Map<string, PredecodedPcm16k>();
 
       try {
@@ -160,6 +171,7 @@ export function useMediaRunner({
           for (let sIdx = 0; sIdx < totalSteps; sIdx++) {
             const stepMode = preset.steps[sIdx];
             const isLastStep = sIdx === totalSteps - 1;
+            const stageStartedAt = performance.now();
             const activeItems = targets.filter((t) => !failedIds.has(t.id));
             if (activeItems.length === 0) break;
 
@@ -213,6 +225,8 @@ export function useMediaRunner({
                           pcm16kMap.set(baseItem.id, pcm);
                         },
                   keepAntWarm,
+                  skipWavOutput:
+                    isBatch && !isLastStep && (stepMode === 'clear' || stepMode === 'uhm'),
                   onProgress: ({text, percent}) => {
                     const statusLabel = formatWorkflowStatus(
                       stepMode,
@@ -342,11 +356,23 @@ export function useMediaRunner({
                   setErrorText(message);
                   setStatusText('');
                   setProgressPct(null);
+                  stageTimings.push({mode: stepMode, ms: Math.round(performance.now() - stageStartedAt)});
+                  onJobComplete?.({
+                    ok: false,
+                    label: runLabel,
+                    completedCount,
+                    failedCount,
+                    isBatch: false,
+                    elapsedMs: Math.round(performance.now() - runStartedAt),
+                    stageTimings: [...stageTimings],
+                    errorMessage: message,
+                  });
                   return;
                 }
               }
             }
 
+            stageTimings.push({mode: stepMode, ms: Math.round(performance.now() - stageStartedAt)});
             if (stepMode !== 'transcribe') {
               disposeWarmAntModel();
             }
@@ -470,6 +496,15 @@ export function useMediaRunner({
                 setErrorText(message);
                 setStatusText('');
                 setProgressPct(null);
+                onJobComplete?.({
+                  ok: false,
+                  label: runLabel,
+                  completedCount,
+                  failedCount,
+                  isBatch: false,
+                  elapsedMs: Math.round(performance.now() - runStartedAt),
+                  errorMessage: message,
+                });
                 return;
               }
             }
@@ -479,21 +514,67 @@ export function useMediaRunner({
         pcm16kMap.clear();
       }
 
+      const elapsedMs = Math.round(performance.now() - runStartedAt);
+      const elapsedText = formatElapsedCompact(elapsedMs);
+      const stageSummary = formatStageTimings(stageTimings);
+
       if (isBatch) {
         setProgressPct(100);
         if (failedCount > 0 && completedCount === 0) {
           setStatusText('');
-          setErrorText(
-            `Batch failed on all ${failedCount} file(s). Inspect errors in the queue above.`,
-          );
+          const errMsg = `Batch failed on all ${failedCount} file(s). Inspect errors in the queue above.`;
+          setErrorText(errMsg);
+          onJobComplete?.({
+            ok: false,
+            label: runLabel,
+            completedCount,
+            failedCount,
+            isBatch: true,
+            elapsedMs,
+            stageTimings,
+            errorMessage: errMsg,
+          });
         } else if (failedCount > 0) {
-          setStatusText(`Batch finished · ${completedCount} done, ${failedCount} failed`);
+          setStatusText(
+            `Finished in ${elapsedText} · ${completedCount} done, ${failedCount} failed${stageSummary ? ` · ${stageSummary}` : ''}`,
+          );
+          onJobComplete?.({
+            ok: true,
+            label: runLabel,
+            completedCount,
+            failedCount,
+            isBatch: true,
+            elapsedMs,
+            stageTimings,
+          });
         } else {
-          setStatusText(`Batch finished · ${completedCount} file(s) completed`);
+          setStatusText(
+            `Finished in ${elapsedText} · ${completedCount} file(s)${stageSummary ? ` · ${stageSummary}` : ''}`,
+          );
+          onJobComplete?.({
+            ok: true,
+            label: runLabel,
+            completedCount,
+            failedCount,
+            isBatch: true,
+            elapsedMs,
+            stageTimings,
+          });
         }
       } else if (targets.length === 1) {
-        setStatusText('Done');
+        setStatusText(
+          `Done in ${elapsedText}${stageSummary ? ` · ${stageSummary}` : ''}`,
+        );
         setProgressPct(100);
+        onJobComplete?.({
+          ok: true,
+          label: runLabel,
+          completedCount,
+          failedCount,
+          isBatch: false,
+          elapsedMs,
+          stageTimings,
+        });
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -501,9 +582,19 @@ export function useMediaRunner({
         setStatusText('Cancelled');
         setProgressPct(null);
       } else {
-        setErrorText(err instanceof Error ? err.message : String(err));
+        const message = err instanceof Error ? err.message : String(err);
+        setErrorText(message);
         setStatusText('');
         setProgressPct(null);
+        onJobComplete?.({
+          ok: false,
+          label: activeToolLabel,
+          completedCount: 0,
+          failedCount: 1,
+          isBatch: queue.length > 1,
+          elapsedMs: 0,
+          errorMessage: message,
+        });
       }
     } finally {
       if (abortRef.current === controller) {

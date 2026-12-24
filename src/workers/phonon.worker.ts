@@ -1,7 +1,7 @@
 import * as ort from 'onnxruntime-web/webgpu';
 import {fetchWithModelCache} from '../services/cache';
 import type {ComputeBackend, WordSpan} from '../types';
-import {splitSpeechChunks} from '../utils/audioMath';
+import {packSpeechWindows} from '../utils/audioMath';
 import {
   PHONON_BLANK_ID,
   argmaxRange,
@@ -10,6 +10,7 @@ import {
   createSlaneyMelFilterbank,
   findTensorName,
   piecesToWords,
+  remapWordsToPackedSegments,
 } from '../utils/melAndTdt';
 
 const BASE = 'https://huggingface.co/enriqueag/phonon-2.5-onnx/resolve/main';
@@ -105,8 +106,13 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
         .split('\n')
         .map((l) => l.split(' ')[0]);
 
+      // Pin the tiny sequential LSTM decoder to 1 thread so per-token runs
+      // do not pay multi-thread barrier sync overhead across every emitted token.
       cachedDecoderSession = await ort.InferenceSession.create(decBuf, {
         executionProviders: ['wasm'],
+        executionMode: 'sequential',
+        intraOpNumThreads: 1,
+        interOpNumThreads: 1,
         graphOptimizationLevel: 'all',
         enableCpuMemArena: true,
         enableMemPattern: true,
@@ -173,17 +179,16 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     const melFilterbank = cachedMelFilterbank;
     const hann400 = cachedHann400;
 
-    const chunks = splitSpeechChunks(samples, 16000, {maxChunkSec: 28});
-    const totalChunks = chunks.length;
+    const windows = packSpeechWindows(samples, 16000, {maxWindowSec: 28, bridgeSec: 0.2});
+    const totalChunks = windows.length;
     const words: WordSpan[] = [];
     const inferStartMs = performance.now();
 
     for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
-      const chunk = chunks[chunkIdx];
-      const slice = samples.subarray(chunk.startSample, chunk.endSample);
+      const win = windows[chunkIdx];
+      const slice = win.samples;
       if (slice.length < 1600) continue;
 
-      const baseTime = chunk.startSec;
       const pct = Math.min(98, Math.round(80 + (chunkIdx / Math.max(1, totalChunks)) * 18));
       const backendLabel = cachedProvider === 'webgpu' ? 'WebGPU' : 'CPU WASM';
       postStatus(
@@ -245,14 +250,14 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
       const steps = encoded.dims[1];
       const encData = encoded.data as Float32Array;
 
-      const chunkWords = await greedyTDTDecode(
+      const localWords = await greedyTDTDecode(
         cachedDecoderSession,
         encData,
         steps,
         cachedVocab,
-        baseTime,
+        0,
       );
-      words.push(...chunkWords);
+      words.push(...remapWordsToPackedSegments(localWords, win.segments));
       encoded.dispose();
     }
 

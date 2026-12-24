@@ -9,6 +9,7 @@ import {
   hzToMelSlaney,
   melToHzSlaney,
   piecesToWords,
+  remapWordsToPackedSegments,
 } from './melAndTdt';
 
 test('hzToMelSlaney and melToHzSlaney round-trip accurately', () => {
@@ -44,6 +45,25 @@ test('piecesToWords merges SentencePiece subwords with timestamps', () => {
   assert.equal(words[0].text, 'Hello');
   assert.ok(Math.abs(words[0].start - 10.08) < 1e-6);
   assert.equal(words[1].text, 'world');
+});
+
+test('remapWordsToPackedSegments restores original timestamps across gaps', () => {
+  const segments = [
+    {packedStart: 0, packedEnd: 2.0, origStart: 1.0, origEnd: 3.0},
+    {packedStart: 2.2, packedEnd: 5.2, origStart: 10.0, origEnd: 13.0},
+  ];
+  const remapped = remapWordsToPackedSegments(
+    [
+      {text: 'first', start: 0.5, end: 1.0},
+      {text: 'second', start: 2.7, end: 3.1},
+    ],
+    segments,
+  );
+  assert.equal(remapped.length, 2);
+  assert.ok(Math.abs(remapped[0].start - 1.5) < 1e-6);
+  assert.ok(Math.abs(remapped[0].end - 2.0) < 1e-6);
+  assert.ok(Math.abs(remapped[1].start - 10.5) < 1e-6);
+  assert.ok(Math.abs(remapped[1].end - 10.9) < 1e-6);
 });
 
 test('findTensorName and argmaxRange resolve tensor metadata safely', () => {

@@ -1,7 +1,8 @@
-import {HardDrive, History, Moon, Sun, X} from 'lucide-react';
+import {Bell, BellOff, HardDrive, History, Moon, Sun, X} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppBrandIcon} from './components/AppBrandIcon';
 import {CacheManagerModal} from './components/CacheManagerModal';
+import {CompletionToast, type CompletionToastItem} from './components/CompletionToast';
 import {ControlPanel, type ToolMeta} from './components/ControlPanel';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {HistoryPanel} from './components/HistoryPanel';
@@ -19,6 +20,13 @@ import {
   saveResultToHistory,
 } from './services/cache';
 import {detectDeviceProfile} from './services/device';
+import {
+  type BrowserNotificationPermission,
+  getNotificationPermission,
+  playCompletionChime,
+  requestNotificationPermission,
+  showDesktopNotification,
+} from './services/notifications';
 import {disposeWarmWorkers} from './services/pipeline';
 import type {
   AppMode,
@@ -54,6 +62,10 @@ import {
   setQueueItemLanguage,
   summarizeBatch,
 } from './utils/batchQueue';
+import {
+  type CompletionNotificationInput,
+  buildCompletionNotification,
+} from './utils/notifications';
 import {buildFileCacheKey} from './utils/routing';
 import {resolveShortcutAction} from './utils/shortcuts';
 import {
@@ -69,6 +81,7 @@ import {buildStoreZipBlob} from './utils/zipExport';
 const ENHANCE_TIP_KEY = 'lms_hide_enhance_tip_v1';
 const THEME_KEY = 'lms_theme_v1';
 const WRAP_KEY = 'lms_subtitle_wrap_v1';
+const NOTIFY_KEY = 'speechdesk_notify_v1';
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|mkv|m4v|avi)$/i;
 
 const DEFAULT_WRAP: SubtitleWrapOptions = {maxCharsPerLine: 42, maxLines: 2};
@@ -153,6 +166,20 @@ export default function App() {
   const [view, setView] = useState<'studio' | 'history'>('studio');
   const [storageMB, setStorageMB] = useState(0);
   const [cacheModalOpen, setCacheModalOpen] = useState(false);
+  const [notifyEnabled, setNotifyEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(NOTIFY_KEY);
+      if (saved === '0') return false;
+      return true;
+    } catch {
+      return true;
+    }
+  });
+  const [notifyPermission, setNotifyPermission] = useState<BrowserNotificationPermission>(() =>
+    getNotificationPermission(),
+  );
+  const [completionToast, setCompletionToast] = useState<CompletionToastItem | null>(null);
+  const toastIdRef = useRef(0);
 
   const [queue, setQueue] = useState<BatchQueueItem[]>([]);
   const [activeQueueId, setActiveQueueId] = useState<string | null>(null);
@@ -226,6 +253,53 @@ export default function App() {
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(NOTIFY_KEY, notifyEnabled ? '1' : '0');
+    } catch {
+      // Ignore storage failures
+    }
+  }, [notifyEnabled]);
+
+  const handleEnableDesktopAlerts = useCallback(async () => {
+    const nextPerm = await requestNotificationPermission();
+    setNotifyPermission(nextPerm);
+    if (nextPerm === 'granted') {
+      setNotifyEnabled(true);
+    }
+  }, []);
+
+  const handleToggleNotifications = async () => {
+    if (!notifyEnabled) {
+      setNotifyEnabled(true);
+      if (getNotificationPermission() === 'default') {
+        const perm = await requestNotificationPermission();
+        setNotifyPermission(perm);
+      }
+      return;
+    }
+    setNotifyEnabled(false);
+  };
+
+  const handleJobComplete = useCallback(
+    (info: CompletionNotificationInput) => {
+      if (!notifyEnabled) return;
+      const payload = buildCompletionNotification(info);
+      toastIdRef.current += 1;
+      setCompletionToast({
+        id: toastIdRef.current,
+        ok: info.ok,
+        title: payload.title,
+        body: payload.body,
+      });
+      playCompletionChime(info.ok);
+      if (getNotificationPermission() === 'granted') {
+        showDesktopNotification(payload);
+      }
+    },
+    [notifyEnabled],
+  );
 
   const refreshStorageAndHistory = useCallback(async () => {
     const [mb, items] = await Promise.all([getStorageUsageMB(), loadHistory()]);
@@ -358,6 +432,7 @@ export default function App() {
     setActiveQueueId,
     updateAudioPreview,
     refreshStorageAndHistory,
+    onJobComplete: handleJobComplete,
   });
 
   const handleSwitchAbTrack = (nextTrack: 'original' | 'processed') => {
@@ -1097,6 +1172,35 @@ export default function App() {
 
             <button
               type="button"
+              aria-pressed={notifyEnabled}
+              onClick={handleToggleNotifications}
+              aria-label={
+                notifyEnabled
+                  ? 'Disable completion notifications'
+                  : 'Enable completion notifications'
+              }
+              title={
+                notifyEnabled
+                  ? notifyPermission === 'granted'
+                    ? 'Desktop + sound alerts on (click to mute)'
+                    : 'Toast + chime alerts on (click to mute)'
+                  : 'Completion alerts off (click to enable)'
+              }
+              className={`swiss-btn w-9 h-9 inline-flex items-center justify-center rounded border shrink-0 cursor-pointer ${
+                notifyEnabled
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--surface-hover)]'
+                  : 'border-[var(--border-strong)] bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+              }`}
+            >
+              {notifyEnabled ? (
+                <Bell className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
+              ) : (
+                <BellOff className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
@@ -1337,6 +1441,13 @@ export default function App() {
         onClose={() => setCacheModalOpen(false)}
         onCacheChanged={refreshStorageAndHistory}
         onClearAll={handleClearAllCache}
+      />
+
+      <CompletionToast
+        toast={completionToast}
+        permission={notifyPermission}
+        onEnableDesktopAlerts={handleEnableDesktopAlerts}
+        onDismiss={() => setCompletionToast(null)}
       />
 
       <OfflineIndicator />

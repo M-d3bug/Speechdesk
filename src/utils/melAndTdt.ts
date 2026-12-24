@@ -1,4 +1,5 @@
 import type {WordSpan} from '../types';
+import {type PackedSegmentMap, remapPackedTime} from './audioMath';
 
 export const PHONON_BLANK_ID = 8192;
 export const PHONON_STEP_SEC = 0.08;
@@ -58,6 +59,22 @@ export function piecesToWords(
   }
   if (curText) words.push({text: curText, start: curStart, end: curEnd});
   return words;
+}
+
+export function remapWordsToPackedSegments(
+  words: WordSpan[],
+  segments: PackedSegmentMap[],
+): WordSpan[] {
+  if (!words.length || !segments.length) return words;
+  return words.map((w) => {
+    const start = remapPackedTime(w.start, segments);
+    const end = Math.max(start + 0.04, remapPackedTime(w.end, segments));
+    return {
+      ...w,
+      start,
+      end,
+    };
+  });
 }
 
 export function createCenteredHann512(): Float32Array {

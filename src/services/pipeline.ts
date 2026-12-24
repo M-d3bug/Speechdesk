@@ -57,6 +57,8 @@ export interface RunOptions {
   onPcm16kReady?: (pcm: PredecodedPcm16k) => void;
   /** When true, keep the loaded Ant model warm in memory for subsequent calls in the same batch stage. */
   keepAntWarm?: boolean;
+  /** When true (intermediate batch workflow steps), skip WAV blob encoding and ask Clear for 16 kHz output directly. */
+  skipWavOutput?: boolean;
   onProgress: (update: ProgressUpdate) => void;
 }
 
@@ -172,11 +174,16 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     try {
       checkAborted(signal);
       onProgress({text: 'Enhancing speech (Clear)...', percent: 75});
-      const enhanced = await clear.enhance(samples, 48000, {targetLUFS: opts.lufsPreset});
-      const outRate = enhanced.sampleRate || 48000;
-      const wav = encodeWavBlob(enhanced.samples, outRate);
+      const skipWav = Boolean(opts.skipWavOutput);
+      const enhanced = await clear.enhance(samples, 48000, {
+        targetLUFS: opts.lufsPreset,
+        outputSampleRate: skipWav ? 16000 : 48000,
+      });
+      const outRate = enhanced.sampleRate || (skipWav ? 16000 : 48000);
+      const wav = skipWav ? undefined : encodeWavBlob(enhanced.samples, outRate);
       if (opts.onPcm16kReady) {
-        const pcm16k = downsampleTo16k(enhanced.samples, outRate);
+        const pcm16k =
+          outRate === 16000 ? enhanced.samples : downsampleTo16k(enhanced.samples, outRate);
         opts.onPcm16kReady({samples: pcm16k, durationSec: pcm16k.length / 16000 || durationSec});
       }
       const res: PipelineResult = {
@@ -280,6 +287,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     if (opts.onPcm16kReady) {
       opts.onPcm16kReady({samples: cutAudio, durationSec: cutAudio.length / 16000 || durationSec});
     }
+    const skipWav = Boolean(opts.skipWavOutput);
     const res: PipelineResult = {
       id: buildFileCacheKey(file.name, file.size, file.lastModified) + '::uhm',
       fileName: file.name,
@@ -289,7 +297,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       words: [],
       turns: [],
       fillers,
-      outputWavBlob: encodeWavBlob(cutAudio, 16000),
+      outputWavBlob: skipWav ? undefined : encodeWavBlob(cutAudio, 16000),
     };
     await saveResultToHistory(res);
     return res;
