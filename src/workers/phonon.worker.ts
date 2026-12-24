@@ -71,18 +71,8 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
       ort.env.webgpu.powerPreference = 'high-performance';
     }
 
-    if (!cachedVocab || !cachedDecoderSession || !cachedEncBuf) {
-      postStatus('Loading Phonon-2.5 vocabulary & decoder...', 5);
-      const [vocabBuf, decBuf] = await Promise.all([
-        fetchWithModelCache(`${BASE}/vocab.txt`),
-        fetchWithModelCache(`${BASE}/decoder_joint.int8.onnx`, (loaded, total) => {
-          if (total > 0) {
-            const pct = Math.min(18, Math.round((loaded / total) * 15) + 3);
-            postStatus(`Downloading Phonon-2.5 decoder (${Math.round((loaded / total) * 100)}%)...`, pct);
-          }
-        }),
-      ]);
-
+    const getEncoderBuf = async (): Promise<ArrayBuffer> => {
+      if (cachedEncBuf) return cachedEncBuf;
       cachedEncBuf = await fetchWithModelCache(`${BASE}/encoder.exact2x2.onnx`, (loaded, total) => {
         if (total > 0) {
           const ratio = loaded / total;
@@ -95,6 +85,20 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
           postStatus(`Downloading Phonon-2.5 encoder (${mb} MB)...`, 40);
         }
       });
+      return cachedEncBuf;
+    };
+
+    if (!cachedVocab || !cachedDecoderSession) {
+      postStatus('Loading Phonon-2.5 vocabulary & decoder...', 5);
+      const [vocabBuf, decBuf] = await Promise.all([
+        fetchWithModelCache(`${BASE}/vocab.txt`),
+        fetchWithModelCache(`${BASE}/decoder_joint.int8.onnx`, (loaded, total) => {
+          if (total > 0) {
+            const pct = Math.min(18, Math.round((loaded / total) * 15) + 3);
+            postStatus(`Downloading Phonon-2.5 decoder (${Math.round((loaded / total) * 100)}%)...`, pct);
+          }
+        }),
+      ]);
 
       cachedVocab = new TextDecoder()
         .decode(vocabBuf)
@@ -136,25 +140,28 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
       cachedProvider = desiredProvider;
       cachedLayoutAttempted = 'NCHW';
 
+      const encBuf = await getEncoderBuf();
       if (cachedProvider === 'webgpu') {
         postStatus('Compiling Phonon-2.5 on WebGPU...', 78);
         try {
-          cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'webgpu', 'NCHW');
+          cachedEncoderSession = await createEncoderSession(encBuf, 'webgpu', 'NCHW');
         } catch {
           try {
             cachedLayoutAttempted = 'NHWC';
-            cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'webgpu', 'NHWC');
+            cachedEncoderSession = await createEncoderSession(encBuf, 'webgpu', 'NHWC');
           } catch {
             webgpuEncoderFailed = true;
             cachedProvider = 'wasm';
             postStatus('WebGPU unavailable, loading Phonon-2.5 on CPU WASM...', 80);
-            cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'wasm');
+            cachedEncoderSession = await createEncoderSession(encBuf, 'wasm');
           }
         }
       } else {
         postStatus('Initializing Phonon-2.5 on CPU WASM...', 78);
-        cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'wasm');
+        cachedEncoderSession = await createEncoderSession(encBuf, 'wasm');
       }
+      // Drop the raw ONNX buffer once compiled to avoid holding ~2× RAM during inference.
+      cachedEncBuf = null;
     }
 
     if (!cachedMelFilterbank) {
@@ -204,15 +211,19 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
         if (cachedProvider === 'webgpu' && cachedLayoutAttempted === 'NCHW') {
           await resetEncoderSession();
           cachedLayoutAttempted = 'NHWC';
+          const encBuf = await getEncoderBuf();
           try {
-            cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'webgpu', 'NHWC');
+            cachedEncoderSession = await createEncoderSession(encBuf, 'webgpu', 'NHWC');
+            cachedEncBuf = null;
             encOutMap = await runEncoder(cachedEncoderSession);
           } catch {
             await resetEncoderSession();
             webgpuEncoderFailed = true;
             cachedProvider = 'wasm';
             postStatus('WebGPU kernel incompatible; falling back to CPU WASM...', pct);
-            cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'wasm');
+            const fallbackBuf = await getEncoderBuf();
+            cachedEncoderSession = await createEncoderSession(fallbackBuf, 'wasm');
+            cachedEncBuf = null;
             encOutMap = await runEncoder(cachedEncoderSession);
           }
         } else if (cachedProvider === 'webgpu') {
@@ -220,7 +231,9 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
           webgpuEncoderFailed = true;
           cachedProvider = 'wasm';
           postStatus('WebGPU kernel incompatible; falling back to CPU WASM...', pct);
-          cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'wasm');
+          const fallbackBuf = await getEncoderBuf();
+          cachedEncoderSession = await createEncoderSession(fallbackBuf, 'wasm');
+          cachedEncBuf = null;
           encOutMap = await runEncoder(cachedEncoderSession);
         } else {
           throw runErr;

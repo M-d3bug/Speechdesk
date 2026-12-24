@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {runAudioJob} from '../services/pipeline';
+import {disposeWarmWorkers, runAudioJob} from '../services/pipeline';
 import type {
   AppMode,
   BatchQueueItem,
@@ -445,6 +445,8 @@ export function useMediaRunner({
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
+      // Keep workers warm across items in the same run, then release RAM/VRAM once idle.
+      disposeWarmWorkers();
       setIsRunning(false);
       setActiveRunLabel('');
     }

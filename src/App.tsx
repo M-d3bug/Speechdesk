@@ -6,6 +6,7 @@ import {ControlPanel, type ToolMeta} from './components/ControlPanel';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {HistoryPanel} from './components/HistoryPanel';
 import {ModelHeaderWordmark, ModelIcon} from './components/ModelMarks';
+import {MockupPreview} from './components/MockupPreview';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {ResultPanel} from './components/ResultPanel';
@@ -1154,11 +1155,16 @@ export default function App() {
 
       <main
         id="studio"
-        className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-[minmax(340px,36%)_1fr] gap-6 lg:gap-7 items-start"
+        className={
+          view === 'history'
+            ? 'max-w-4xl mx-auto px-4 sm:px-6 py-6'
+            : 'max-w-[1440px] mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-[minmax(340px,36%)_1fr] gap-6 lg:gap-7 items-start'
+        }
       >
-        <ErrorBoundary scope="controls">
-          <ControlPanel
-            profile={profile}
+        {view !== 'history' && (
+          <ErrorBoundary scope="controls">
+            <ControlPanel
+              profile={profile}
             queue={queue}
             batchSummary={batchSummary}
             singleItem={singleItem}
@@ -1192,9 +1198,9 @@ export default function App() {
             progressPct={progressPct}
             errorText={errorText}
             primaryCtaLabel={primaryCtaLabel}
-            canStart={canStart}
-            result={result}
-            hasChainSteps={hasChainSteps}
+              canStart={canStart}
+              result={result && result.mode === mode ? result : null}
+              hasChainSteps={hasChainSteps}
             combinedTranscript={combinedTranscript}
             activeAudioSrc={activeAudioSrc}
             originalAudioUrl={originalAudioUrl}
@@ -1226,7 +1232,8 @@ export default function App() {
             onDownloadCombinedTxt={handleDownloadCombinedTxt}
             onDownloadBatchZip={handleDownloadBatchZip}
           />
-        </ErrorBoundary>
+          </ErrorBoundary>
+        )}
 
         <section className="min-h-[420px] lg:min-h-[calc(100vh-112px)] space-y-5 lg:pl-1">
           <ErrorBoundary scope="results panel">
@@ -1260,7 +1267,7 @@ export default function App() {
                   </p>
                 </div>
 
-                {result ? (
+                {result && result.mode === mode ? (
                   <ResultPanel
                     result={result}
                     currentTimeSec={currentTimeSec}
@@ -1319,6 +1326,7 @@ export default function App() {
       />
 
       <OfflineIndicator />
+      <MockupPreview />
     </div>
   );
 }
