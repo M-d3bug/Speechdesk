@@ -1,0 +1,344 @@
+import * as ort from 'onnxruntime-web/webgpu';
+import {fetchWithModelCache} from '../services/cache';
+import type {ComputeBackend, WordSpan} from '../types';
+import {splitSpeechChunks} from '../utils/audioMath';
+import {
+  PHONON_BLANK_ID,
+  argmaxRange,
+  computeMel128,
+  createCenteredHann512,
+  createSlaneyMelFilterbank,
+  findTensorName,
+  piecesToWords,
+} from '../utils/melAndTdt';
+
+const BASE = 'https://huggingface.co/enriqueag/phonon-2.5-onnx/resolve/main';
+
+interface PhononMsg {
+  samples: Float32Array;
+  useWebGPU: boolean;
+}
+
+let cachedVocab: string[] | null = null;
+let cachedEncBuf: ArrayBuffer | null = null;
+let cachedEncoderSession: ort.InferenceSession | null = null;
+let cachedDecoderSession: ort.InferenceSession | null = null;
+let cachedProvider: ComputeBackend | null = null;
+let cachedLayoutAttempted: 'NCHW' | 'NHWC' = 'NCHW';
+let webgpuEncoderFailed = false;
+let cachedMelFilterbank: ReturnType<typeof createSlaneyMelFilterbank> | null = null;
+let cachedHann400: Float32Array | null = null;
+
+function postStatus(text: string, percent: number | null = null) {
+  (self as unknown as Worker).postMessage({type: 'status', text, percent});
+}
+
+async function createEncoderSession(
+  encBuf: ArrayBuffer,
+  provider: ComputeBackend,
+  preferredLayout: 'NCHW' | 'NHWC' = 'NCHW',
+): Promise<ort.InferenceSession> {
+  if (provider === 'webgpu') {
+    return ort.InferenceSession.create(encBuf, {
+      executionProviders: [{name: 'webgpu', preferredLayout}],
+      graphOptimizationLevel: 'all',
+    });
+  }
+  return ort.InferenceSession.create(encBuf, {
+    executionProviders: ['wasm'],
+    graphOptimizationLevel: 'all',
+  });
+}
+
+async function resetEncoderSession() {
+  if (cachedEncoderSession) {
+    await cachedEncoderSession.release().catch(() => {});
+    cachedEncoderSession = null;
+  }
+}
+
+self.onmessage = async (e: MessageEvent<PhononMsg>) => {
+  const {samples, useWebGPU} = e.data;
+
+  try {
+    ort.env.wasm.simd = true;
+    ort.env.wasm.proxy = false;
+    ort.env.wasm.numThreads = self.crossOriginIsolated
+      ? Math.min(8, navigator.hardwareConcurrency || 4)
+      : 1;
+    ort.env.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
+    if (ort.env.webgpu) {
+      ort.env.webgpu.powerPreference = 'high-performance';
+    }
+
+    if (!cachedVocab || !cachedDecoderSession || !cachedEncBuf) {
+      postStatus('Loading Phonon-2.5 vocabulary & decoder...', 5);
+      const [vocabBuf, decBuf] = await Promise.all([
+        fetchWithModelCache(`${BASE}/vocab.txt`),
+        fetchWithModelCache(`${BASE}/decoder_joint.int8.onnx`, (loaded, total) => {
+          if (total > 0) {
+            const pct = Math.min(18, Math.round((loaded / total) * 15) + 3);
+            postStatus(`Downloading Phonon-2.5 decoder (${Math.round((loaded / total) * 100)}%)...`, pct);
+          }
+        }),
+      ]);
+
+      cachedEncBuf = await fetchWithModelCache(`${BASE}/encoder.exact2x2.onnx`, (loaded, total) => {
+        if (total > 0) {
+          const ratio = loaded / total;
+          const pct = Math.min(75, Math.round(20 + ratio * 55));
+          const mb = (loaded / (1024 * 1024)).toFixed(0);
+          const totalMb = (total / (1024 * 1024)).toFixed(0);
+          postStatus(`Downloading Phonon-2.5 encoder (${mb}/${totalMb} MB)...`, pct);
+        } else {
+          const mb = (loaded / (1024 * 1024)).toFixed(0);
+          postStatus(`Downloading Phonon-2.5 encoder (${mb} MB)...`, 40);
+        }
+      });
+
+      cachedVocab = new TextDecoder()
+        .decode(vocabBuf)
+        .split('\n')
+        .map((l) => l.split(' ')[0]);
+
+      cachedDecoderSession = await ort.InferenceSession.create(decBuf, {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
+        enableCpuMemArena: true,
+        enableMemPattern: true,
+        extra: {session: {disable_quant_qdq: '1'}},
+      } as ort.InferenceSession.SessionOptions);
+    }
+
+    let workerHasWebGPU = useWebGPU;
+    if (workerHasWebGPU && typeof navigator !== 'undefined' && 'gpu' in navigator) {
+      try {
+        const gpu = (
+          navigator as unknown as {
+            gpu: {
+              requestAdapter: (opts?: {powerPreference?: 'high-performance'}) => Promise<unknown>;
+            };
+          }
+        ).gpu;
+        const adapter =
+          (await gpu.requestAdapter({powerPreference: 'high-performance'})) ??
+          (await gpu.requestAdapter());
+        workerHasWebGPU = Boolean(adapter);
+      } catch {
+        workerHasWebGPU = false;
+      }
+    }
+
+    const desiredProvider: ComputeBackend =
+      workerHasWebGPU && !webgpuEncoderFailed ? 'webgpu' : 'wasm';
+    if (!cachedEncoderSession || (cachedProvider !== desiredProvider && !webgpuEncoderFailed)) {
+      await resetEncoderSession();
+      cachedProvider = desiredProvider;
+      cachedLayoutAttempted = 'NCHW';
+
+      if (cachedProvider === 'webgpu') {
+        postStatus('Compiling Phonon-2.5 on WebGPU...', 78);
+        try {
+          cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'webgpu', 'NCHW');
+        } catch {
+          try {
+            cachedLayoutAttempted = 'NHWC';
+            cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'webgpu', 'NHWC');
+          } catch {
+            webgpuEncoderFailed = true;
+            cachedProvider = 'wasm';
+            postStatus('WebGPU unavailable, loading Phonon-2.5 on CPU WASM...', 80);
+            cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'wasm');
+          }
+        }
+      } else {
+        postStatus('Initializing Phonon-2.5 on CPU WASM...', 78);
+        cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'wasm');
+      }
+    }
+
+    if (!cachedMelFilterbank) {
+      cachedMelFilterbank = createSlaneyMelFilterbank(16000, 512, 128, 0, 8000);
+    }
+    if (!cachedHann400) {
+      cachedHann400 = createCenteredHann512();
+    }
+    const melFilterbank = cachedMelFilterbank;
+    const hann400 = cachedHann400;
+
+    const chunks = splitSpeechChunks(samples, 16000, {maxChunkSec: 28});
+    const totalChunks = chunks.length;
+    const words: WordSpan[] = [];
+    const inferStartMs = performance.now();
+
+    for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+      const chunk = chunks[chunkIdx];
+      const slice = samples.subarray(chunk.startSample, chunk.endSample);
+      if (slice.length < 1600) continue;
+
+      const baseTime = chunk.startSec;
+      const pct = Math.min(98, Math.round(80 + (chunkIdx / Math.max(1, totalChunks)) * 18));
+      const backendLabel = cachedProvider === 'webgpu' ? 'WebGPU' : 'CPU WASM';
+      postStatus(
+        `Phonon-2.5 (${backendLabel}) chunk ${chunkIdx + 1}/${totalChunks}...`,
+        pct,
+      );
+
+      const {features, frames} = computeMel128(slice, hann400, melFilterbank);
+      if (frames < 8) continue;
+
+      const runEncoder = async (session: ort.InferenceSession) => {
+        const encInName = session.inputNames[0];
+        const inTensor = new ort.Tensor('float32', features, [1, frames, 128]);
+        try {
+          return await session.run({[encInName]: inTensor});
+        } finally {
+          inTensor.dispose();
+        }
+      };
+
+      let encOutMap: ort.InferenceSession.OnnxValueMapType;
+      try {
+        encOutMap = await runEncoder(cachedEncoderSession);
+      } catch (runErr) {
+        if (cachedProvider === 'webgpu' && cachedLayoutAttempted === 'NCHW') {
+          await resetEncoderSession();
+          cachedLayoutAttempted = 'NHWC';
+          try {
+            cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'webgpu', 'NHWC');
+            encOutMap = await runEncoder(cachedEncoderSession);
+          } catch {
+            await resetEncoderSession();
+            webgpuEncoderFailed = true;
+            cachedProvider = 'wasm';
+            postStatus('WebGPU kernel incompatible; falling back to CPU WASM...', pct);
+            cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'wasm');
+            encOutMap = await runEncoder(cachedEncoderSession);
+          }
+        } else if (cachedProvider === 'webgpu') {
+          await resetEncoderSession();
+          webgpuEncoderFailed = true;
+          cachedProvider = 'wasm';
+          postStatus('WebGPU kernel incompatible; falling back to CPU WASM...', pct);
+          cachedEncoderSession = await createEncoderSession(cachedEncBuf, 'wasm');
+          encOutMap = await runEncoder(cachedEncoderSession);
+        } else {
+          throw runErr;
+        }
+      }
+
+      const encOutName = cachedEncoderSession.outputNames[0];
+      const encoded = encOutMap[encOutName];
+      const steps = encoded.dims[1];
+      const encData = encoded.data as Float32Array;
+
+      const chunkWords = await greedyTDTDecode(
+        cachedDecoderSession,
+        encData,
+        steps,
+        cachedVocab,
+        baseTime,
+      );
+      words.push(...chunkWords);
+      encoded.dispose();
+    }
+
+    const processingMs = Math.round(performance.now() - inferStartMs);
+    postStatus(
+      `Phonon-2.5 complete (${cachedProvider === 'webgpu' ? 'WebGPU' : 'CPU WASM'})`,
+      100,
+    );
+    (self as unknown as Worker).postMessage({
+      type: 'done',
+      words,
+      backend: cachedProvider,
+      processingMs,
+    });
+  } catch (err) {
+    (self as unknown as Worker).postMessage({
+      type: 'error',
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+};
+
+async function greedyTDTDecode(
+  decoder: ort.InferenceSession,
+  encData: Float32Array,
+  steps: number,
+  vocab: string[],
+  baseTime: number,
+): Promise<WordSpan[]> {
+  const inEnc = findTensorName(decoder.inputNames, ['encoded', 'encoder_outputs', 'enc'], 0);
+  const inTok = findTensorName(decoder.inputNames, ['token', 'targets', 'target'], 1);
+  const inH = findTensorName(decoder.inputNames, ['h', 'states_1', 'state_h'], 2);
+  const inC = findTensorName(decoder.inputNames, ['c', 'states_2', 'state_c'], 3);
+
+  const outLogits = findTensorName(decoder.outputNames, ['logits', 'outputs', 'out'], 0);
+  const outH = findTensorName(decoder.outputNames, ['h_out', 'out_h', 'states_1'], 1);
+  const outC = findTensorName(decoder.outputNames, ['c_out', 'out_c', 'states_2'], 2);
+
+  let h: ort.Tensor = new ort.Tensor('float32', new Float32Array(2 * 640), [2, 1, 640]);
+  let c: ort.Tensor = new ort.Tensor('float32', new Float32Array(2 * 640), [2, 1, 640]);
+  let prevToken = PHONON_BLANK_ID;
+  let tokTensor: ort.Tensor = new ort.Tensor('int32', new Int32Array([prevToken]), [1]);
+  let t = 0;
+  let emittedAtStep = 0;
+
+  const rawPieces: Array<{piece: string; step: number}> = [];
+
+  try {
+    while (t < steps) {
+      const stepVec = encData.subarray(t * 640, (t + 1) * 640);
+      const encTensor = new ort.Tensor('float32', stepVec, [1, 640]);
+      let out: ort.InferenceSession.OnnxValueMapType;
+      try {
+        out = await decoder.run({
+          [inEnc]: encTensor,
+          [inTok]: tokTensor,
+          [inH]: h,
+          [inC]: c,
+        });
+      } finally {
+        encTensor.dispose();
+      }
+
+      const logitsTensor = out[outLogits];
+      const logits = logitsTensor.data as Float32Array;
+      const token = argmaxRange(logits, 0, 8193);
+      const dur = argmaxRange(logits, 8193, 8198);
+      logitsTensor.dispose();
+
+      if (token !== PHONON_BLANK_ID) {
+        rawPieces.push({piece: vocab[token] ?? '', step: t});
+        if (token !== prevToken) {
+          prevToken = token;
+          tokTensor.dispose();
+          tokTensor = new ort.Tensor('int32', new Int32Array([prevToken]), [1]);
+        }
+        h.dispose();
+        c.dispose();
+        h = out[outH];
+        c = out[outC];
+        emittedAtStep += 1;
+      } else {
+        out[outH].dispose();
+        out[outC].dispose();
+      }
+
+      if (dur > 0) {
+        t += dur;
+        emittedAtStep = 0;
+      } else if (token === PHONON_BLANK_ID || emittedAtStep >= 10) {
+        t += 1;
+        emittedAtStep = 0;
+      }
+    }
+  } finally {
+    tokTensor.dispose();
+    h.dispose();
+    c.dispose();
+  }
+
+  return piecesToWords(rawPieces, baseTime);
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Speechdesk",
+  "description": "Privacy-first, offline-capable browser audio & video transcription (Phonon-2.5 + Whisper) and Desert Ant Labs speech tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

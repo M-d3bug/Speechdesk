@@ -1,0 +1,379 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    font-family: "Public Sans", system-ui, -apple-system, sans-serif;
+    color-scheme: light;
+    /* Swiss Atelier — Gallery Paper Light */
+    --canvas: #FAFAF9;
+    --surface: #FFFFFF;
+    --surface-muted: #F3F3F0;
+    --surface-hover: #EAEAE5;
+    --border: #E3E3DE;
+    --border-strong: #CECEC7;
+    --ink: #141413;
+    --ink-secondary: #3F3F3B;
+    --ink-muted: #6C6C66;
+    /* Disciplined Swiss vermilion strictly for active cursor, active underline & language code */
+    --accent: #C83E26;
+    --accent-hover: #A8321E;
+    /* Stark monochrome primary buttons matching Swiss Atelier */
+    --accent-btn: #141413;
+    --accent-btn-hover: #2C2C29;
+    --accent-soft: #F9EFEA;
+    --accent-border: #E7C8BF;
+    --accent-ink: #FAFAF9;
+    --danger: #B91C1C;
+    --danger-soft: #FEF2F2;
+    --danger-border: #FECACA;
+    --highlight: #FDE8E3;
+    --active-row: #F5F5F2;
+    --warn: #9A5A0A;
+    --warn-soft: #FDF6E9;
+  }
+
+  .dark {
+    color-scheme: dark;
+    /* Swiss Atelier — Deep Warm Carbon Dark (zero blue tint) */
+    --canvas: #121211;
+    --surface: #181816;
+    --surface-muted: #1E1E1B;
+    --surface-hover: #262622;
+    --border: #2B2B27;
+    --border-strong: #3B3B35;
+    --ink: #F2F2EE;
+    --ink-secondary: #C8C8C0;
+    --ink-muted: #8C8C83;
+    /* Restrained vermilion playhead & active indicator */
+    --accent: #E4573B;
+    --accent-hover: #F06A4E;
+    /* High-contrast alabaster primary action */
+    --accent-btn: #F2F2EE;
+    --accent-btn-hover: #E0E0DA;
+    --accent-soft: #251916;
+    --accent-border: #553028;
+    --accent-ink: #121211;
+    --danger: #F87171;
+    --danger-soft: #2C1717;
+    --danger-border: #5B2525;
+    --highlight: #442119;
+    --active-row: #1D1D1A;
+    --warn: #E5A93C;
+    --warn-soft: #262012;
+  }
+
+  body {
+    background-color: var(--canvas);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Outfit", system-ui, -apple-system, sans-serif;
+  }
+
+  .font-mono-nums {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 1.5px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+/* Lightweight compositor-only Swiss Atelier animations */
+@keyframes swiss-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes swiss-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.975) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes swiss-underline-in {
+  from {
+    transform: scaleX(0.35);
+    opacity: 0.4;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+@keyframes swiss-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(200%);
+  }
+}
+
+.swiss-btn {
+  transition:
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.swiss-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.swiss-reveal {
+  animation: swiss-reveal 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.swiss-modal {
+  animation: swiss-modal-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.swiss-nav-indicator {
+  transform-origin: center;
+  animation: swiss-underline-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.swiss-progress-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.swiss-progress-fill {
+  position: relative;
+  overflow: hidden;
+  transition: width 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.swiss-progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.28),
+    transparent
+  );
+  animation: swiss-shimmer 1.4s ease-in-out infinite;
+}
+
+/* Signature monochrome animations matching the 4 reference Desert Ant Labs marks */
+@keyframes lms-draw-loop {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes lms-draw-dash {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0.25;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes lms-uhm-slash-ltr {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes lms-uhm-slash-rtl {
+  0% {
+    stroke-dashoffset: -1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes lms-who-q {
+  0% {
+    stroke-dashoffset: 1;
+    transform: rotate(-10deg) translateY(-0.5px);
+  }
+  65% {
+    stroke-dashoffset: 0;
+    transform: rotate(5deg) translateY(0);
+  }
+  100% {
+    stroke-dashoffset: 0;
+    transform: rotate(0deg) translateY(0);
+  }
+}
+
+@keyframes lms-who-dot {
+  0%,
+  45% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  80% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes lms-ear-wave {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.anim-clear-loop,
+.anim-clear-line,
+.anim-uhm-slash,
+.anim-who-q,
+.anim-ear-wave {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+
+.anim-who-q {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.anim-who-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.model-wordmark .anim-clear-loop {
+  animation: lms-draw-loop 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.model-wordmark .anim-uhm-slash-1 {
+  animation: lms-uhm-slash-ltr 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.04s both;
+}
+
+.model-wordmark .anim-uhm-slash-2 {
+  animation: lms-uhm-slash-rtl 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.22s both;
+}
+
+.model-wordmark .anim-uhm-slash-3 {
+  animation: lms-uhm-slash-ltr 0.3s cubic-bezier(0.22, 1, 0.36, 1) 0.4s both;
+}
+
+.model-wordmark .anim-who-q {
+  animation: lms-who-q 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.model-wordmark .anim-who-dot {
+  animation: lms-who-dot 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.model-wordmark .anim-ear-wave {
+  animation: lms-ear-wave 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.model-mark-btn:hover .anim-clear-loop,
+.model-mark-btn:focus-visible .anim-clear-loop,
+.model-mark-btn[data-active="true"] .anim-clear-loop {
+  animation: lms-draw-loop 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.model-mark-btn:hover .anim-clear-line,
+.model-mark-btn:focus-visible .anim-clear-line,
+.model-mark-btn[data-active="true"] .anim-clear-line {
+  animation: lms-draw-dash 0.48s cubic-bezier(0.22, 1, 0.36, 1) 0.14s both;
+}
+
+.model-mark-btn:hover .anim-uhm-slash-1,
+.model-mark-btn:focus-visible .anim-uhm-slash-1,
+.model-mark-btn[data-active="true"] .anim-uhm-slash-1 {
+  animation: lms-uhm-slash-ltr 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.model-mark-btn:hover .anim-uhm-slash-2,
+.model-mark-btn:focus-visible .anim-uhm-slash-2,
+.model-mark-btn[data-active="true"] .anim-uhm-slash-2 {
+  animation: lms-uhm-slash-rtl 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.14s both;
+}
+
+.model-mark-btn:hover .anim-uhm-slash-3,
+.model-mark-btn:focus-visible .anim-uhm-slash-3,
+.model-mark-btn[data-active="true"] .anim-uhm-slash-3 {
+  animation: lms-uhm-slash-ltr 0.26s cubic-bezier(0.22, 1, 0.36, 1) 0.28s both;
+}
+
+.model-mark-btn:hover .anim-who-q,
+.model-mark-btn:focus-visible .anim-who-q,
+.model-mark-btn[data-active="true"] .anim-who-q {
+  animation: lms-who-q 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.model-mark-btn:hover .anim-who-dot,
+.model-mark-btn:focus-visible .anim-who-dot,
+.model-mark-btn[data-active="true"] .anim-who-dot {
+  animation: lms-who-dot 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.model-mark-btn:hover .anim-ear-wave,
+.model-mark-btn:focus-visible .anim-ear-wave,
+.model-mark-btn[data-active="true"] .anim-ear-wave {
+  animation: lms-ear-wave 0.68s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-wordmark path,
+  .model-wordmark circle,
+  .model-mark-btn path,
+  .model-mark-btn circle,
+  .swiss-reveal,
+  .swiss-modal,
+  .swiss-nav-indicator,
+  .swiss-progress-fill::after {
+    animation: none !important;
+  }
+  .swiss-btn {
+    transition: none !important;
+  }
+}

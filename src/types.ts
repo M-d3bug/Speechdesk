@@ -1,0 +1,99 @@
+export type AppMode = 'transcribe' | 'clear' | 'uhm' | 'who' | 'ear';
+export type EngineChoice = 'phonon' | 'whisper';
+export type WhisperSize = 'tiny' | 'base' | 'small' | 'turbo';
+export type TimestampGranularity = 'segment' | 'word';
+export type TranscriptFormat = 'txt' | 'srt' | 'vtt' | 'json' | 'csv' | 'md' | 'ass' | 'lrc';
+export type ComputeBackend = 'webgpu' | 'wasm';
+export type LufsPreset = 'spotify' | 'applePodcasts' | 'youtube' | 'broadcast';
+export type UhmBias = 'precision' | 'balanced' | 'recall';
+
+export interface WordSpan {
+  text: string;
+  start: number;
+  end: number;
+  speaker?: number;
+  isFiller?: boolean;
+}
+
+export interface SpeakerTurn {
+  speaker: number;
+  start: number;
+  end: number;
+}
+
+export interface FillerSpan {
+  start: number;
+  end: number;
+  confidence: number;
+  type?: string | null;
+}
+
+export interface LanguageCandidate {
+  language: string;
+  probability: number;
+}
+
+export interface PipelineResult {
+  id: string;
+  fileName: string;
+  createdAt: number;
+  mode: AppMode;
+  durationSec: number;
+  language?: string | null;
+  languageReliable?: boolean;
+  candidates?: LanguageCandidate[];
+  engineUsed?: 'phonon-2.5' | 'whisper';
+  backendUsed?: ComputeBackend;
+  timestampGranularity?: TimestampGranularity;
+  words: WordSpan[];
+  turns: SpeakerTurn[];
+  fillers: FillerSpan[];
+  measuredLUFS?: number | null;
+  outputWavBlob?: Blob;
+  speakerNames?: Record<number, string>;
+  excludedFillerIndices?: number[];
+  processingMs?: number;
+}
+
+export interface SubtitleWrapOptions {
+  maxCharsPerLine: number;
+  maxLines: number;
+}
+
+export interface CachedModelEntry {
+  id: string;
+  label: string;
+  bytes: number;
+  items: Array<{cacheName: string; url: string}>;
+}
+
+export interface DeviceProfile {
+  lowMemory: boolean;
+  hasWebGPU: boolean;
+  hasWebGPUFp16: boolean;
+  ramGB: number;
+  threads: number;
+  crossOriginIsolated: boolean;
+}
+
+export interface ProgressUpdate {
+  text: string;
+  percent?: number | null;
+}
+
+export type BatchItemStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+
+export interface BatchQueueItem {
+  id: string;
+  file: File;
+  originalFile?: File;
+  chainSteps?: AppMode[];
+  carriedSpeakerTurns?: SpeakerTurn[];
+  carriedSpeakerNames?: Record<number, string>;
+  languageOverride?: string;
+  status: BatchItemStatus;
+  statusText?: string;
+  progressPct?: number | null;
+  result?: PipelineResult;
+  error?: string;
+}
