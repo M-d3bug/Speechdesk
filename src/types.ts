@@ -1,5 +1,5 @@
 export type AppMode = 'transcribe' | 'clear' | 'uhm' | 'who' | 'ear';
-export type EngineChoice = 'phonon' | 'whisper';
+export type EngineChoice = 'voz' | 'whisper' | 'phonon';
 export type WhisperSize = 'tiny' | 'base' | 'small' | 'turbo';
 export type TimestampGranularity = 'segment' | 'word';
 export type TranscriptFormat = 'txt' | 'srt' | 'vtt' | 'json' | 'csv' | 'md' | 'ass' | 'lrc';
@@ -42,7 +42,7 @@ export interface PipelineResult {
   language?: string | null;
   languageReliable?: boolean;
   candidates?: LanguageCandidate[];
-  engineUsed?: 'phonon-2.5' | 'whisper';
+  engineUsed?: 'voz' | 'phonon-2.5' | 'whisper';
   backendUsed?: ComputeBackend;
   timestampGranularity?: TimestampGranularity;
   words: WordSpan[];

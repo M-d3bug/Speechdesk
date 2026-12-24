@@ -290,8 +290,8 @@ export default function App() {
   useEffect(() => {
     detectDeviceProfile().then((p) => {
       setProfile(p);
-      if (p.hasWebGPU) {
-        setEngine('phonon');
+      if (!p.lowMemory) {
+        setEngine('voz');
       }
     });
     refreshStorageAndHistory();

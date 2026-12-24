@@ -405,6 +405,33 @@ export function remapPackedTime(packedSec: number, segments: PackedSegmentMap[])
   return last.origEnd;
 }
 
+/**
+ * Map filler spans detected inside a packed speech window back to the original audio timeline.
+ * Drops detections that fall entirely inside synthetic silence bridges between speech segments.
+ */
+export function remapFillersToPackedSegments(
+  fillers: FillerSpan[],
+  segments: PackedSegmentMap[],
+): FillerSpan[] {
+  if (!fillers.length || !segments.length) return fillers;
+  const out: FillerSpan[] = [];
+  for (const f of fillers) {
+    for (const seg of segments) {
+      const ovStart = Math.max(f.start, seg.packedStart);
+      const ovEnd = Math.min(f.end, seg.packedEnd);
+      if (ovEnd - ovStart >= 0.04) {
+        const offset = seg.origStart - seg.packedStart;
+        out.push({
+          ...f,
+          start: ovStart + offset,
+          end: ovEnd + offset,
+        });
+      }
+    }
+  }
+  return out;
+}
+
 export function encodeWavBytes(samples: Float32Array, sampleRate: number): ArrayBuffer {
   const buf = new ArrayBuffer(44 + samples.length * 2);
   const view = new DataView(buf);

@@ -1,3 +1,4 @@
+import {Voz} from '@desert-ant-labs/ant-web/voz';
 import {Clear} from '@desert-ant-labs/clear';
 import {Ear} from '@desert-ant-labs/ear';
 import {Uhm} from '@desert-ant-labs/uhm';
@@ -17,7 +18,13 @@ import type {
   WhisperSize,
   WordSpan,
 } from '../types';
-import {cutFillersFromPCM, downsampleTo16k, encodeWavBlob} from '../utils/audioMath';
+import {
+  cutFillersFromPCM,
+  downsampleTo16k,
+  encodeWavBlob,
+  packSpeechWindows,
+  remapFillersToPackedSegments,
+} from '../utils/audioMath';
 import {
   ANT_FETCH_SECONDS,
   ANT_STALL_SECONDS,
@@ -60,13 +67,13 @@ export interface RunOptions {
   onProgress: (update: ProgressUpdate) => void;
 }
 
-type AntMode = 'clear' | 'ear' | 'uhm' | 'who';
+type AntMode = 'clear' | 'ear' | 'uhm' | 'who' | 'voz';
 
 interface DisposableAnt {
   dispose: () => void;
 }
 
-let warmAnt: {mode: AntMode; lowMemory: boolean; model: DisposableAnt} | null = null;
+let warmAnt: {mode: AntMode; lowMemory: boolean; threads: number; model: DisposableAnt} | null = null;
 let warmPhononWorker: Worker | null = null;
 let warmWhisperWorker: Worker | null = null;
 
@@ -185,10 +192,15 @@ async function getOrLoadAntModel<T extends DisposableAnt>(
     await Promise.all([releaseWorkerGracefully(phonon), releaseWorkerGracefully(whisper)]);
   }
 
-  if (warmAnt && warmAnt.mode === mode && warmAnt.lowMemory === profile.lowMemory) {
+  if (
+    warmAnt &&
+    warmAnt.mode === mode &&
+    warmAnt.lowMemory === profile.lowMemory &&
+    warmAnt.threads === profile.threads
+  ) {
     return warmAnt.model as T;
   }
-  await disposeWarmAntModelAsync(180);
+  await disposeWarmAntModelAsync(120);
 
   const loaded = await loadAntWithRetry(label, loader, {
     signal,
@@ -197,8 +209,26 @@ async function getOrLoadAntModel<T extends DisposableAnt>(
     },
   });
   checkAborted(signal);
-  warmAnt = {mode, lowMemory: profile.lowMemory, model: loaded};
+  warmAnt = {mode, lowMemory: profile.lowMemory, threads: profile.threads, model: loaded};
   return loaded;
+}
+
+function logStageTiming(
+  stage: string,
+  profile: DeviceProfile,
+  extra: {
+    audioSec: number;
+    loadMs: number;
+    inferMs: number;
+    backend?: string;
+    note?: string;
+  },
+) {
+  const inferSec = extra.inferMs / 1000;
+  const rtf = inferSec > 0 ? Number((extra.audioSec / inferSec).toFixed(2)) : 0;
+  console.info(
+    `[Speechdesk] ${stage}: infer=${inferSec.toFixed(1)}s, load=${(extra.loadMs / 1000).toFixed(1)}s, audio=${extra.audioSec.toFixed(1)}s, rtf=${rtf}x, threads=${profile.threads}, isolated=${profile.crossOriginIsolated}, lowMemory=${profile.lowMemory}${extra.backend ? `, backend=${extra.backend}` : ''}${extra.note ? ` (${extra.note})` : ''}`,
+  );
 }
 
 export async function runAudioJob(file: File | null, opts: RunOptions): Promise<PipelineResult> {
@@ -214,6 +244,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     onProgress({text: 'Decoding audio to 48 kHz...', percent: 10});
     const {samples, durationSec} = await decodeMediaToMono(file, 48000);
     checkAborted(signal);
+    const loadStart = performance.now();
     const clear = await getOrLoadAntModel(
       'clear',
       'Clear',
@@ -222,13 +253,22 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       onProgress,
       signal,
     );
+    const loadMs = performance.now() - loadStart;
     let succeeded = false;
     try {
       checkAborted(signal);
       onProgress({text: 'Enhancing speech', percent: 75});
+      const inferStart = performance.now();
       const enhanced = await clear.enhance(samples, 48000, {
         targetLUFS: opts.lufsPreset,
         outputSampleRate: 48000,
+      });
+      const inferMs = performance.now() - inferStart;
+      logStageTiming('Clear', profile, {
+        audioSec: durationSec,
+        loadMs,
+        inferMs,
+        backend: 'wasm',
       });
       const outRate = enhanced.sampleRate || 48000;
       const wav = encodeWavBlob(enhanced.samples, outRate);
@@ -312,6 +352,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
 
   // Standalone Uhm
   if (mode === 'uhm') {
+    const loadStart = performance.now();
     const uhm = await getOrLoadAntModel(
       'uhm',
       'Uhm',
@@ -320,13 +361,46 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       onProgress,
       signal,
     );
-    let fillers: FillerSpan[];
+    const loadMs = performance.now() - loadStart;
+    let fillers: FillerSpan[] = [];
     let succeeded = false;
     try {
       checkAborted(signal);
       onProgress({text: 'Scanning for filler words (Uhm)...', percent: 75});
-      const out = await uhm.detect(pcm16k, 16000, {bias: opts.uhmBias});
-      fillers = out.fillers;
+      const inferStart = performance.now();
+      // Skip long silent pauses/intros/outros losslessly since fillers only occur in active vocal audio.
+      const speechWindows = packSpeechWindows(pcm16k, 16000, {
+        maxWindowSec: 60,
+        bridgeSec: 0.4,
+        minSilenceSec: 0.8,
+        padSec: 0.25,
+        silenceRms: 0.002,
+      });
+      const activeSec = speechWindows.reduce((acc, w) => acc + w.durationSec, 0);
+      const usePacked =
+        speechWindows.length > 0 && activeSec < Math.max(0, durationSec * 0.9);
+      if (speechWindows.length === 0) {
+        fillers = [];
+      } else if (!usePacked) {
+        const out = await uhm.detect(pcm16k, 16000, {bias: opts.uhmBias});
+        fillers = out.fillers;
+      } else {
+        const merged: FillerSpan[] = [];
+        for (const win of speechWindows) {
+          checkAborted(signal);
+          if (win.samples.length < 1600) continue;
+          const out = await uhm.detect(win.samples, 16000, {bias: opts.uhmBias});
+          merged.push(...remapFillersToPackedSegments(out.fillers, win.segments));
+        }
+        fillers = merged.sort((a, b) => a.start - b.start);
+      }
+      logStageTiming('Uhm', profile, {
+        audioSec: durationSec,
+        loadMs,
+        inferMs: performance.now() - inferStart,
+        backend: 'wasm',
+        note: usePacked ? `packed ${activeSec.toFixed(1)}s/${durationSec.toFixed(1)}s` : undefined,
+      });
       succeeded = true;
     } finally {
       if (!keepAntWarm || !succeeded) {
@@ -357,6 +431,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
 
   // Standalone Who
   if (mode === 'who') {
+    const loadStart = performance.now();
     const who = await getOrLoadAntModel(
       'who',
       'Who',
@@ -365,12 +440,20 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       onProgress,
       signal,
     );
+    const loadMs = performance.now() - loadStart;
     let turns: SpeakerTurn[];
     let succeeded = false;
     try {
       checkAborted(signal);
       onProgress({text: 'Labeling speakers (Who)...', percent: 75});
+      const inferStart = performance.now();
       const diarized = await who.diarize(pcm16k, {sampleRate: 16000});
+      logStageTiming('Who', profile, {
+        audioSec: durationSec,
+        loadMs,
+        inferMs: performance.now() - inferStart,
+        backend: 'wasm',
+      });
       const filtered =
         opts.minSpeakerShare > 0
           ? diarized.keepingSpeakers({minimumShare: opts.minSpeakerShare})
@@ -397,9 +480,6 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     return res;
   }
 
-  // Free any warm Ant model and let its worker exit before allocating heavy ASR workers.
-  await disposeWarmAntModelAsync(220);
-
   // Pure Transcription mode by default; speaker turns only attached when explicitly chained from Who
   const engineUsed = chooseDirectEngine(opts.engine);
   const timestampGranularity: TimestampGranularity = opts.timestampGranularity ?? 'segment';
@@ -415,43 +495,104 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       : undefined;
   const resultId = `${buildFileCacheKey(file.name, file.size, file.lastModified)}::${engineUsed}::${timestampGranularity}${carriedTurns.length > 0 ? '::who' : ''}`;
 
-  if (engineUsed === 'phonon-2.5') {
-    if (warmWhisperWorker) {
-      const w = warmWhisperWorker;
-      warmWhisperWorker = null;
-      await releaseWorkerGracefully(w);
-    }
-    const out = await runPhononWorker(pcm16k, profile.hasWebGPU, onProgress, signal);
-    words = out.words;
-    backendUsed = out.backend;
-    processingMs = out.processingMs;
-  } else {
-    if (warmPhononWorker) {
-      const p = warmPhononWorker;
-      warmPhononWorker = null;
-      await releaseWorkerGracefully(p);
-    }
-    const whisperCfg = resolveWhisperConfig(
-      opts.whisperSize,
-      profile.hasWebGPU,
-      profile.hasWebGPUFp16,
-    );
-    const out = await runWhisperWorker(
-      {
-        samples: pcm16k,
-        language: opts.whisperLanguage,
-        model: whisperCfg.model,
-        dtype: whisperCfg.dtype,
-        useWebGPU: profile.hasWebGPU,
-        timestampGranularity,
-      },
+  if (engineUsed === 'voz') {
+    const loadStart = performance.now();
+    const voz = await getOrLoadAntModel(
+      'voz',
+      'Voz',
+      profile,
+      () =>
+        Voz.load({
+          ...getAntLoadOpts(profile, 'Voz', onProgress),
+          gpu: profile.hasWebGPU,
+        }),
       onProgress,
       signal,
     );
-    words = out.words;
-    resolvedLanguage = out.language;
-    backendUsed = out.backend;
-    processingMs = out.processingMs;
+    const loadMs = performance.now() - loadStart;
+    let succeeded = false;
+    try {
+      checkAborted(signal);
+      const isGpu = Boolean(voz.info?.gpu);
+      backendUsed = isGpu ? 'webgpu' : 'wasm';
+      const backendLabel = isGpu ? 'WebGPU' : 'CPU';
+      onProgress({text: `Transcribing (Voz · ${backendLabel})...`, percent: 72});
+      const out = await voz.transcribe(pcm16k, {
+        sampleRate: 16000,
+        onProgress: (fraction) => {
+          const pct = Math.min(99, Math.round(72 + fraction * 27));
+          onProgress({text: `Transcribing (Voz · ${backendLabel}) ${Math.round(fraction * 100)}%`, percent: pct});
+        },
+      });
+      processingMs = Math.round(out.processingTime * 1000);
+      logStageTiming('Voz', profile, {
+        audioSec: out.duration || durationSec,
+        loadMs,
+        inferMs: processingMs,
+        backend: backendUsed,
+        note: `build=${voz.info?.build ?? '?'}, gpuMode=${(voz.info as {gpuMode?: string} | undefined)?.gpuMode ?? 'n/a'}`,
+      });
+      words = out.words.map((w) => ({text: w.text, start: w.start, end: w.end}));
+      succeeded = true;
+    } finally {
+      if (!keepAntWarm || !succeeded) {
+        disposeWarmAntModel();
+      }
+    }
+  } else {
+    // Free any warm Ant model and let its worker exit before allocating heavy ORT ASR workers.
+    await disposeWarmAntModelAsync(120);
+
+    if (engineUsed === 'phonon-2.5') {
+      if (warmWhisperWorker) {
+        const w = warmWhisperWorker;
+        warmWhisperWorker = null;
+        await releaseWorkerGracefully(w);
+      }
+      const out = await runPhononWorker(pcm16k, profile.hasWebGPU, onProgress, signal);
+      words = out.words;
+      backendUsed = out.backend;
+      processingMs = out.processingMs;
+      logStageTiming('Phonon-2.5', profile, {
+        audioSec: durationSec,
+        loadMs: 0,
+        inferMs: processingMs ?? 0,
+        backend: backendUsed,
+      });
+    } else {
+      if (warmPhononWorker) {
+        const p = warmPhononWorker;
+        warmPhononWorker = null;
+        await releaseWorkerGracefully(p);
+      }
+      const whisperCfg = resolveWhisperConfig(
+        opts.whisperSize,
+        profile.hasWebGPU,
+        profile.hasWebGPUFp16,
+      );
+      const out = await runWhisperWorker(
+        {
+          samples: pcm16k,
+          language: opts.whisperLanguage,
+          model: whisperCfg.model,
+          dtype: whisperCfg.dtype,
+          useWebGPU: profile.hasWebGPU,
+          timestampGranularity,
+        },
+        onProgress,
+        signal,
+      );
+      words = out.words;
+      resolvedLanguage = out.language;
+      backendUsed = out.backend;
+      processingMs = out.processingMs;
+      logStageTiming('Whisper', profile, {
+        audioSec: durationSec,
+        loadMs: 0,
+        inferMs: processingMs ?? 0,
+        backend: backendUsed,
+      });
+    }
   }
 
   const finalWords = carriedTurns.length > 0 ? attachSpeakersToWords(words, carriedTurns) : words;

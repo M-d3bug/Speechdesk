@@ -132,13 +132,13 @@ export function getLanguageDisplayName(language: string | null | undefined): str
 export function computeWorkerThreads(
   hardwareConcurrency: number,
   crossOriginIsolated: boolean,
+  maxThreads = 8,
 ): number {
   if (!crossOriginIsolated) return 1;
   const cores = Math.max(1, Math.floor(hardwareConcurrency || 1));
-  if (cores <= 2) return 1;
-  if (cores <= 4) return cores - 1;
-  // Cap at physical-core count (~half of logical HT threads) to avoid cache thrashing & thermal throttling on laptop CPUs.
-  return Math.max(2, Math.min(8, Math.floor(cores / 2)));
+  const cap = Math.max(1, Math.floor(maxThreads));
+  // Match ant-web's measured desktop/phone knee (cores - 1): 7 threads significantly beats 4 on 8-core CPUs.
+  return Math.max(1, Math.min(cap, cores - 1));
 }
 
 export function deriveDeviceProfile(
@@ -150,7 +150,9 @@ export function deriveDeviceProfile(
   isMobile = false,
 ): DeviceProfile {
   return {
-    lowMemory: ramGB <= 4 || isMobile,
+    // Only enable transient weight repacking on mobile or genuinely tiny (<4 GB) memory devices.
+    // Desktop privacy browsers (e.g. Brave farbling) can report deviceMemory = 4 on 16 GB machines.
+    lowMemory: isMobile || ramGB < 4,
     hasWebGPU,
     hasWebGPUFp16,
     ramGB,
@@ -161,7 +163,8 @@ export function deriveDeviceProfile(
 
 export function formatComputeModeLabel(profile: DeviceProfile): string {
   if (profile.hasWebGPU) {
-    return profile.hasWebGPUFp16 ? 'WebGPU FP16' : 'WebGPU';
+    const base = profile.hasWebGPUFp16 ? 'WebGPU FP16' : 'WebGPU';
+    return `${base} · ${profile.threads}t`;
   }
   if (profile.crossOriginIsolated && profile.threads > 1) {
     return `CPU · ${profile.threads} threads`;
@@ -217,7 +220,8 @@ export function resolveWhisperConfig(
   };
 }
 
-export function chooseDirectEngine(engine: EngineChoice): 'phonon-2.5' | 'whisper' {
+export function chooseDirectEngine(engine: EngineChoice): 'voz' | 'phonon-2.5' | 'whisper' {
+  if (engine === 'voz') return 'voz';
   return engine === 'phonon' ? 'phonon-2.5' : 'whisper';
 }
 

@@ -94,6 +94,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     ort.env.wasm.numThreads = computeWorkerThreads(
       navigator.hardwareConcurrency || 4,
       Boolean(self.crossOriginIsolated),
+      8,
     );
     ort.env.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
     if (ort.env.webgpu) {
@@ -205,7 +206,8 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     const melFilterbank = cachedMelFilterbank;
     const hann400 = cachedHann400;
 
-    const windows = packSpeechWindows(samples, 16000, {maxWindowSec: 28, bridgeSec: 0.2});
+    // Shorter 16s windows reduce quadratic FastConformer self-attention cost on CPU and integrated GPUs.
+    const windows = packSpeechWindows(samples, 16000, {maxWindowSec: 16, bridgeSec: 0.2});
     const totalChunks = windows.length;
     const words: WordSpan[] = [];
     const inferStartMs = performance.now();

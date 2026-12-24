@@ -5,7 +5,7 @@ import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-const NEEDED_ANT_CORES = new Set(['antpar', 'clear', 'ear', 'uhm', 'who']);
+const NEEDED_ANT_CORES = new Set(['antpar', 'clear', 'ear', 'uhm', 'voz', 'who']);
 
 function isNeededBuildFile(fileName: string): boolean {
   if (fileName === 'antpar.wasm') return true;

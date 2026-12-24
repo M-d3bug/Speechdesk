@@ -13,6 +13,7 @@ import {
   groupWordsIntoLines,
   mixDownChannels,
   packSpeechWindows,
+  remapFillersToPackedSegments,
   remapPackedTime,
   resampleLinear,
   slicePCM,
@@ -310,5 +311,23 @@ test('packSpeechWindows splits into multiple windows when packed length exceeds 
   assert.equal(windows[0].segments.length, 1);
   assert.equal(windows[1].segments.length, 1);
   assert.ok(windows[1].segments[0].origStart > 8.5);
+});
+
+test('remapFillersToPackedSegments maps fillers accurately and drops bridge-only spans', () => {
+  const segments = [
+    {packedStart: 0, packedEnd: 3, origStart: 2, origEnd: 5},
+    {packedStart: 3.4, packedEnd: 6.4, origStart: 10, origEnd: 13},
+  ];
+  const fillers = [
+    {start: 0.5, end: 0.9, confidence: 0.8},
+    {start: 3.05, end: 3.35, confidence: 0.7}, // strictly inside synthetic 0.4s silence bridge
+    {start: 4.0, end: 4.5, confidence: 0.9},
+  ];
+  const mapped = remapFillersToPackedSegments(fillers, segments);
+  assert.equal(mapped.length, 2);
+  assert.ok(Math.abs(mapped[0].start - 2.5) < 1e-6);
+  assert.ok(Math.abs(mapped[0].end - 2.9) < 1e-6);
+  assert.ok(Math.abs(mapped[1].start - 10.6) < 1e-6);
+  assert.ok(Math.abs(mapped[1].end - 11.1) < 1e-6);
 });
 

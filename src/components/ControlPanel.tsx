@@ -523,11 +523,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </h2>
           <span
             title={
-              profile.hasWebGPU
-                ? 'Running hardware-accelerated WebGPU inference in your browser'
-                : profile.crossOriginIsolated
-                  ? `Multi-threaded WASM active (${profile.threads} threads)`
-                  : 'Single-threaded CPU WASM (enable WebGPU or COOP/COEP headers for faster runs)'
+              profile.crossOriginIsolated
+                ? `Multi-threaded WASM active (${profile.threads} threads)${profile.hasWebGPU ? ' + WebGPU' : ''}`
+                : `Single-threaded CPU WASM (1 thread · crossOriginIsolated unavailable)${profile.hasWebGPU ? ' + WebGPU' : ''}`
             }
             className="inline-flex items-center gap-1 text-[11px] font-mono-nums text-[var(--ink-muted)] whitespace-nowrap"
           >
@@ -552,8 +550,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   onChange={(e) => setEngine(e.target.value as EngineChoice)}
                   className="w-full bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded-md px-2.5 py-2 text-xs text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
                 >
+                  <option value="voz">Voz (Fast · 25 EU languages)</option>
                   <option value="whisper">Whisper (99+ languages)</option>
-                  <option value="phonon">Phonon-2.5 (25 EU languages)</option>
+                  <option value="phonon">Phonon-2.5 (ONNX · 25 EU)</option>
                 </select>
               </div>
 

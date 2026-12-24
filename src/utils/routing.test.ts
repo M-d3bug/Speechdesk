@@ -13,19 +13,23 @@ import {
   resolveWhisperFallbackDtype,
 } from './routing';
 
-test('computeWorkerThreads caps hyperthreaded laptop CPUs to physical-core counts', () => {
+test('computeWorkerThreads matches ant-web cores-1 scaling and respects maxThreads caps', () => {
   assert.equal(computeWorkerThreads(8, false), 1);
   assert.equal(computeWorkerThreads(2, true), 1);
   assert.equal(computeWorkerThreads(4, true), 3);
-  assert.equal(computeWorkerThreads(8, true), 4);
+  assert.equal(computeWorkerThreads(8, true), 7);
   assert.equal(computeWorkerThreads(16, true), 8);
-  assert.equal(computeWorkerThreads(24, true), 8);
+  assert.equal(computeWorkerThreads(16, true, 16), 15);
+  assert.equal(computeWorkerThreads(24, true, 16), 16);
 });
 
-test('deriveDeviceProfile captures RAM, WebGPU, mobile, and shader-f16 capability', () => {
-  const lowRam = deriveDeviceProfile(4, true, true);
+test('deriveDeviceProfile captures RAM, WebGPU, mobile, and avoids false lowMemory on Brave desktops', () => {
+  const desktop4 = deriveDeviceProfile(4, true, true);
+  assert.equal(desktop4.lowMemory, false);
+  assert.equal(desktop4.hasWebGPUFp16, true);
+
+  const lowRam = deriveDeviceProfile(2, true, false);
   assert.equal(lowRam.lowMemory, true);
-  assert.equal(lowRam.hasWebGPUFp16, true);
 
   const desktopNoGpu = deriveDeviceProfile(8, false, false);
   assert.equal(desktopNoGpu.lowMemory, false);
@@ -37,10 +41,10 @@ test('deriveDeviceProfile captures RAM, WebGPU, mobile, and shader-f16 capabilit
   assert.equal(mobile.lowMemory, true);
 });
 
-test('formatComputeModeLabel reports WebGPU FP16, WebGPU, multi-thread CPU, and single-thread CPU', () => {
-  assert.equal(formatComputeModeLabel(deriveDeviceProfile(8, true, true)), 'WebGPU FP16');
-  assert.equal(formatComputeModeLabel(deriveDeviceProfile(8, true, false)), 'WebGPU');
-  assert.equal(formatComputeModeLabel(deriveDeviceProfile(8, false, false, 4, true)), 'CPU · 4 threads');
+test('formatComputeModeLabel reports WebGPU with thread count, multi-thread CPU, and single-thread CPU', () => {
+  assert.equal(formatComputeModeLabel(deriveDeviceProfile(8, true, true, 7, true)), 'WebGPU FP16 · 7t');
+  assert.equal(formatComputeModeLabel(deriveDeviceProfile(8, true, false, 1, false)), 'WebGPU · 1t');
+  assert.equal(formatComputeModeLabel(deriveDeviceProfile(8, false, false, 7, true)), 'CPU · 7 threads');
   assert.equal(formatComputeModeLabel(deriveDeviceProfile(8, false, false, 1, false)), 'CPU · 1 thread');
 });
 
@@ -85,6 +89,7 @@ test('getLanguageDisplayName formats codes and full names cleanly', () => {
 });
 
 test('chooseDirectEngine maps user choice directly without Ear routing', () => {
+  assert.equal(chooseDirectEngine('voz'), 'voz');
   assert.equal(chooseDirectEngine('phonon'), 'phonon-2.5');
   assert.equal(chooseDirectEngine('whisper'), 'whisper');
 });

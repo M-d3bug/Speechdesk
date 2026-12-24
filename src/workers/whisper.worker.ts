@@ -16,6 +16,7 @@ if (env.backends?.onnx?.wasm) {
   env.backends.onnx.wasm.numThreads = computeWorkerThreads(
     navigator.hardwareConcurrency || 4,
     Boolean(self.crossOriginIsolated),
+    8,
   );
   env.backends.onnx.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
 }

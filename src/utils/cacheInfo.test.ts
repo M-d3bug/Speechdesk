@@ -7,6 +7,7 @@ test('classifyCachedUrl identifies Whisper variants, Phonon, and audio utility m
   assert.equal(classifyCachedUrl('https://hf.co/onnx-community/whisper-base_timestamped/model.onnx').id, 'whisper-base');
   assert.equal(classifyCachedUrl('https://hf.co/onnx-community/whisper-small_timestamped/model.onnx').id, 'whisper-small');
   assert.equal(classifyCachedUrl('https://hf.co/onnx-community/whisper-large-v3-turbo_timestamped/model.onnx').id, 'whisper-turbo');
+  assert.equal(classifyCachedUrl('https://hf.co/desert-ant-labs/voz/resolve/v0.7.0/ant/encoder.antk').id, 'ant-voz');
   assert.equal(classifyCachedUrl('https://cdn.example/phonon-2.5/encoder.onnx').id, 'phonon-2.5');
   assert.equal(classifyCachedUrl('https://example.com/ant-web/clear-v1.bin').id, 'ant-clear');
   assert.equal(classifyCachedUrl('https://example.com/ant-web/uhm-v1.bin').id, 'ant-uhm');

@@ -38,7 +38,7 @@ export async function detectDeviceProfile(): Promise<DeviceProfile> {
 
   const isolated = Boolean(typeof self !== 'undefined' && self.crossOriginIsolated);
   const hwThreads = typeof navigator !== 'undefined' ? nav.hardwareConcurrency || 4 : 4;
-  const threads = computeWorkerThreads(hwThreads, isolated);
+  const threads = computeWorkerThreads(hwThreads, isolated, 16);
 
   return deriveDeviceProfile(ramGB, hasWebGPU, hasWebGPUFp16, threads, isolated, isMobile);
 }

@@ -186,7 +186,9 @@ export function useMediaRunner({
                 stepMode === 'transcribe' && baseItem.languageOverride
                   ? baseItem.languageOverride
                   : stepLanguage;
-              const keepAntWarm = stepMode !== 'transcribe' && fIdx < activeItems.length - 1;
+              const keepAntWarm =
+                (stepMode !== 'transcribe' || stepEngine === 'voz') &&
+                fIdx < activeItems.length - 1;
 
               setQueue((prev) =>
                 prev.map((it) =>
@@ -387,7 +389,7 @@ export function useMediaRunner({
 
             stageTimings.push({mode: stepMode, ms: Math.round(performance.now() - stageStartedAt)});
             if (stepMode !== 'transcribe') {
-              await disposeWarmAntModelAsync(220);
+              await disposeWarmAntModelAsync(120);
             }
           }
         } else {
@@ -436,7 +438,8 @@ export function useMediaRunner({
                 speakerNames: current.carriedSpeakerNames,
                 profile,
                 signal: controller.signal,
-                keepAntWarm: mode !== 'transcribe' && idx < targets.length - 1,
+                keepAntWarm:
+                  (mode !== 'transcribe' || engine === 'voz') && idx < targets.length - 1,
                 onProgress: ({text, percent}) => {
                   setStatusText(`${itemPrefix}${text}`);
                   if (percent !== undefined) {

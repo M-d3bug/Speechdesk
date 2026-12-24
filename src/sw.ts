@@ -19,7 +19,15 @@ self.addEventListener('activate', (event) => {
 cleanupOutdatedCaches();
 
 function withIsolationHeaders(res: Response): Response {
-  if (res.status === 0 || res.type === 'opaque') return res;
+  if (
+    res.status === 0 ||
+    res.status === 204 ||
+    res.status === 205 ||
+    res.status === 304 ||
+    res.type === 'opaque'
+  ) {
+    return res;
+  }
   const headers = new Headers(res.headers);
   headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
   headers.set('Cross-Origin-Opener-Policy', 'same-origin');
