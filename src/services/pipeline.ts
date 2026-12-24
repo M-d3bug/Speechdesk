@@ -1,14 +1,8 @@
-import {Voz} from '@desert-ant-labs/ant-web/voz';
-import {Clear} from '@desert-ant-labs/clear';
-import {Ear} from '@desert-ant-labs/ear';
-import {Uhm} from '@desert-ant-labs/uhm';
-import {Who} from '@desert-ant-labs/who';
 import type {
   AppMode,
   ComputeBackend,
   DeviceProfile,
   EngineChoice,
-  FillerSpan,
   LufsPreset,
   PipelineResult,
   ProgressUpdate,
@@ -18,18 +12,7 @@ import type {
   WhisperSize,
   WordSpan,
 } from '../types';
-import {
-  cutFillersFromPCM,
-  downsampleTo16k,
-  encodeWavBlob,
-  packSpeechWindows,
-  remapFillersToPackedSegments,
-} from '../utils/audioMath';
-import {
-  ANT_FETCH_SECONDS,
-  ANT_STALL_SECONDS,
-  loadAntWithRetry,
-} from '../utils/antLoad';
+import {cutFillersFromPCM, downsampleTo16k, encodeWavBlob} from '../utils/audioMath';
 import {
   attachSpeakersToWords,
   buildFileCacheKey,
@@ -37,6 +20,13 @@ import {
   resolveWhisperConfig,
   type WhisperDtypeConfig,
 } from '../utils/routing';
+import type {
+  AntLoadParams,
+  AntMode,
+  AntWorkerRequest,
+  AntWorkerResponse,
+  AntWorkerResult,
+} from '../workers/ant.worker';
 import {decodeMediaToMono} from './audioDecoder';
 import {requestPersistentStorage, saveResultToHistory} from './cache';
 
@@ -67,13 +57,7 @@ export interface RunOptions {
   onProgress: (update: ProgressUpdate) => void;
 }
 
-type AntMode = 'clear' | 'ear' | 'uhm' | 'who' | 'voz';
-
-interface DisposableAnt {
-  dispose: () => void;
-}
-
-let warmAnt: {mode: AntMode; lowMemory: boolean; threads: number; model: DisposableAnt} | null = null;
+let warmAntWorker: Worker | null = null;
 let warmPhononWorker: Worker | null = null;
 let warmWhisperWorker: Worker | null = null;
 
@@ -106,43 +90,47 @@ function releaseWorkerGracefully(worker: Worker | null, timeoutMs = 1200): Promi
 }
 
 export function disposeWarmAntModel(): void {
-  if (warmAnt) {
-    try {
-      warmAnt.model.dispose();
-    } catch {
-      // Ignore double-dispose errors
-    }
-    warmAnt = null;
+  if (warmAntWorker) {
+    warmAntWorker.onmessage = null;
+    warmAntWorker.onerror = null;
+    warmAntWorker.terminate();
+    warmAntWorker = null;
   }
 }
 
-export async function disposeWarmAntModelAsync(settleMs = 200): Promise<void> {
-  if (!warmAnt) return;
-  disposeWarmAntModel();
-  if (settleMs > 0) {
-    await new Promise((r) => setTimeout(r, settleMs));
-  }
+export async function disposeWarmAntModelAsync(timeoutMs = 1200): Promise<void> {
+  const ant = warmAntWorker;
+  warmAntWorker = null;
+  await releaseWorkerGracefully(ant, timeoutMs);
 }
 
 export function disposeWarmWorkers(): void {
   disposeWarmAntModel();
-  warmPhononWorker?.terminate();
-  warmPhononWorker = null;
-  warmWhisperWorker?.terminate();
-  warmWhisperWorker = null;
+  if (warmPhononWorker) {
+    warmPhononWorker.onmessage = null;
+    warmPhononWorker.onerror = null;
+    warmPhononWorker.terminate();
+    warmPhononWorker = null;
+  }
+  if (warmWhisperWorker) {
+    warmWhisperWorker.onmessage = null;
+    warmWhisperWorker.onerror = null;
+    warmWhisperWorker.terminate();
+    warmWhisperWorker = null;
+  }
 }
 
 export async function disposeWarmWorkersAsync(): Promise<void> {
+  const ant = warmAntWorker;
   const phonon = warmPhononWorker;
   const whisper = warmWhisperWorker;
+  warmAntWorker = null;
   warmPhononWorker = null;
   warmWhisperWorker = null;
-  const hadAnt = Boolean(warmAnt);
-  disposeWarmAntModel();
   await Promise.all([
-    releaseWorkerGracefully(phonon),
-    releaseWorkerGracefully(whisper),
-    hadAnt ? new Promise((r) => setTimeout(r, 200)) : Promise.resolve(),
+    releaseWorkerGracefully(ant, 1200),
+    releaseWorkerGracefully(phonon, 1200),
+    releaseWorkerGracefully(whisper, 1200),
   ]);
 }
 
@@ -152,65 +140,13 @@ function checkAborted(signal?: AbortSignal) {
   }
 }
 
-function getAntLoadOpts(
-  profile: DeviceProfile,
-  label: string,
-  onProgress: (u: ProgressUpdate) => void,
-) {
+function getAntParams(profile: DeviceProfile): AntLoadParams {
   return {
-    assetsUrl: `${import.meta.env.BASE_URL}ant-web/`,
+    assetsUrl: new URL(`${import.meta.env.BASE_URL}ant-web/`, window.location.origin).href,
     lowMemory: profile.lowMemory,
     threads: profile.threads,
-    cache: true,
-    stallSeconds: ANT_STALL_SECONDS,
-    fetchSeconds: ANT_FETCH_SECONDS,
-    onProgress: (fraction: number) => {
-      if (fraction < 1) {
-        onProgress({
-          text: `Downloading ${label} (${Math.round(fraction * 100)}%)`,
-          percent: Math.round(fraction * 70),
-        });
-      }
-    },
+    hasWebGPU: profile.hasWebGPU,
   };
-}
-
-async function getOrLoadAntModel<T extends DisposableAnt>(
-  mode: AntMode,
-  label: string,
-  profile: DeviceProfile,
-  loader: () => Promise<T>,
-  onProgress: (u: ProgressUpdate) => void,
-  signal?: AbortSignal,
-): Promise<T> {
-  // Never keep ASR workers resident alongside an Ant model.
-  if (warmPhononWorker || warmWhisperWorker) {
-    const phonon = warmPhononWorker;
-    const whisper = warmWhisperWorker;
-    warmPhononWorker = null;
-    warmWhisperWorker = null;
-    await Promise.all([releaseWorkerGracefully(phonon), releaseWorkerGracefully(whisper)]);
-  }
-
-  if (
-    warmAnt &&
-    warmAnt.mode === mode &&
-    warmAnt.lowMemory === profile.lowMemory &&
-    warmAnt.threads === profile.threads
-  ) {
-    return warmAnt.model as T;
-  }
-  await disposeWarmAntModelAsync(120);
-
-  const loaded = await loadAntWithRetry(label, loader, {
-    signal,
-    onRetry: (statusText) => {
-      onProgress({text: statusText, percent: 15});
-    },
-  });
-  checkAborted(signal);
-  warmAnt = {mode, lowMemory: profile.lowMemory, threads: profile.threads, model: loaded};
-  return loaded;
 }
 
 function logStageTiming(
@@ -231,6 +167,105 @@ function logStageTiming(
   );
 }
 
+function toTransferableSamples(samples: Float32Array): Float32Array {
+  if (samples.byteOffset === 0 && samples.byteLength === samples.buffer.byteLength) {
+    return samples;
+  }
+  return samples.slice();
+}
+
+async function runAntWorker<T extends AntMode>(
+  payload: {
+    mode: T;
+    samples: Float32Array;
+    sampleRate: number;
+    profile: DeviceProfile;
+    lufsPreset?: LufsPreset;
+    uhmBias?: UhmBias;
+    minSpeakerShare?: number;
+  },
+  onProgress: (u: ProgressUpdate) => void,
+  signal?: AbortSignal,
+  transferSamples = true,
+): Promise<Extract<AntWorkerResult, {mode: T}>> {
+  // Never keep ORT ASR workers resident alongside an Ant model.
+  if (warmPhononWorker || warmWhisperWorker) {
+    const phonon = warmPhononWorker;
+    const whisper = warmWhisperWorker;
+    warmPhononWorker = null;
+    warmWhisperWorker = null;
+    await Promise.all([releaseWorkerGracefully(phonon), releaseWorkerGracefully(whisper)]);
+  }
+
+  return new Promise((resolve, reject) => {
+    if (!warmAntWorker) {
+      warmAntWorker = new Worker(new URL('../workers/ant.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    }
+    const worker = warmAntWorker;
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+      worker.onmessage = null;
+      worker.onerror = null;
+    };
+
+    const onAbort = () => {
+      cleanup();
+      worker.terminate();
+      if (warmAntWorker === worker) warmAntWorker = null;
+      reject(new DOMException('Cancelled', 'AbortError'));
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, {once: true});
+
+    worker.onmessage = (e: MessageEvent<AntWorkerResponse>) => {
+      const msg = e.data;
+      if (msg.type === 'status') {
+        onProgress({text: msg.text, percent: msg.percent});
+      } else if (msg.type === 'done') {
+        cleanup();
+        resolve(msg.result as Extract<AntWorkerResult, {mode: T}>);
+      } else if (msg.type === 'error') {
+        cleanup();
+        worker.terminate();
+        if (warmAntWorker === worker) warmAntWorker = null;
+        reject(new Error(msg.message));
+      }
+    };
+    worker.onerror = (err) => {
+      cleanup();
+      worker.terminate();
+      if (warmAntWorker === worker) warmAntWorker = null;
+      reject(new Error(err.message || 'Ant worker failed.'));
+    };
+
+    const samplesToSend = transferSamples
+      ? toTransferableSamples(payload.samples)
+      : payload.samples;
+    const request: AntWorkerRequest = {
+      type: 'run',
+      mode: payload.mode,
+      samples: samplesToSend,
+      sampleRate: payload.sampleRate,
+      params: getAntParams(payload.profile),
+      lufsPreset: payload.lufsPreset,
+      uhmBias: payload.uhmBias,
+      minSpeakerShare: payload.minSpeakerShare,
+    };
+    if (transferSamples) {
+      worker.postMessage(request, [samplesToSend.buffer]);
+    } else {
+      worker.postMessage(request);
+    }
+  });
+}
+
 export async function runAudioJob(file: File | null, opts: RunOptions): Promise<PipelineResult> {
   const {mode, profile, onProgress, signal, keepAntWarm = false} = opts;
   checkAborted(signal);
@@ -244,30 +279,24 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     onProgress({text: 'Decoding audio to 48 kHz...', percent: 10});
     const {samples, durationSec} = await decodeMediaToMono(file, 48000);
     checkAborted(signal);
-    const loadStart = performance.now();
-    const clear = await getOrLoadAntModel(
-      'clear',
-      'Clear',
-      profile,
-      () => Clear.load(getAntLoadOpts(profile, 'Clear', onProgress)),
-      onProgress,
-      signal,
-    );
-    const loadMs = performance.now() - loadStart;
     let succeeded = false;
     try {
-      checkAborted(signal);
-      onProgress({text: 'Enhancing speech', percent: 75});
-      const inferStart = performance.now();
-      const enhanced = await clear.enhance(samples, 48000, {
-        targetLUFS: opts.lufsPreset,
-        outputSampleRate: 48000,
-      });
-      const inferMs = performance.now() - inferStart;
+      const enhanced = await runAntWorker(
+        {
+          mode: 'clear',
+          samples,
+          sampleRate: 48000,
+          profile,
+          lufsPreset: opts.lufsPreset,
+        },
+        onProgress,
+        signal,
+        true,
+      );
       logStageTiming('Clear', profile, {
         audioSec: durationSec,
-        loadMs,
-        inferMs,
+        loadMs: enhanced.loadMs,
+        inferMs: enhanced.inferMs,
         backend: 'wasm',
       });
       const outRate = enhanced.sampleRate || 48000;
@@ -294,7 +323,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       return res;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        disposeWarmAntModel();
+        await disposeWarmAntModelAsync(1200);
       }
     }
   }
@@ -314,19 +343,20 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
 
   // Standalone Ear
   if (mode === 'ear') {
-    const ear = await getOrLoadAntModel(
-      'ear',
-      'Ear',
-      profile,
-      () => Ear.load(getAntLoadOpts(profile, 'Ear', onProgress)),
-      onProgress,
-      signal,
-    );
     let succeeded = false;
     try {
-      checkAborted(signal);
-      onProgress({text: 'Detecting spoken language (Ear)...', percent: 75});
-      const id = await ear.identify(pcm16k, 16000);
+      const id = await runAntWorker(
+        {mode: 'ear', samples: pcm16k, sampleRate: 16000, profile},
+        onProgress,
+        signal,
+        true,
+      );
+      logStageTiming('Ear', profile, {
+        audioSec: durationSec,
+        loadMs: id.loadMs,
+        inferMs: id.inferMs,
+        backend: 'wasm',
+      });
       const res: PipelineResult = {
         id: buildFileCacheKey(file.name, file.size, file.lastModified) + '::ear',
         fileName: file.name,
@@ -335,7 +365,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
         durationSec,
         language: id.language,
         languageReliable: id.isReliable,
-        candidates: id.candidates.slice(0, 5),
+        candidates: id.candidates,
         words: [],
         turns: [],
         fillers: [],
@@ -345,69 +375,43 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       return res;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        disposeWarmAntModel();
+        await disposeWarmAntModelAsync(1200);
       }
     }
   }
 
-  // Standalone Uhm
+  // Standalone Uhm (keep pcm16k intact via structured clone so cutFillersFromPCM can reuse it)
   if (mode === 'uhm') {
-    const loadStart = performance.now();
-    const uhm = await getOrLoadAntModel(
-      'uhm',
-      'Uhm',
-      profile,
-      () => Uhm.load(getAntLoadOpts(profile, 'Uhm', onProgress)),
-      onProgress,
-      signal,
-    );
-    const loadMs = performance.now() - loadStart;
-    let fillers: FillerSpan[] = [];
+    let out: Extract<AntWorkerResult, {mode: 'uhm'}>;
     let succeeded = false;
     try {
-      checkAborted(signal);
-      onProgress({text: 'Scanning for filler words (Uhm)...', percent: 75});
-      const inferStart = performance.now();
-      // Skip long silent pauses/intros/outros losslessly since fillers only occur in active vocal audio.
-      const speechWindows = packSpeechWindows(pcm16k, 16000, {
-        maxWindowSec: 60,
-        bridgeSec: 0.4,
-        minSilenceSec: 0.8,
-        padSec: 0.25,
-        silenceRms: 0.002,
-      });
-      const activeSec = speechWindows.reduce((acc, w) => acc + w.durationSec, 0);
-      const usePacked =
-        speechWindows.length > 0 && activeSec < Math.max(0, durationSec * 0.9);
-      if (speechWindows.length === 0) {
-        fillers = [];
-      } else if (!usePacked) {
-        const out = await uhm.detect(pcm16k, 16000, {bias: opts.uhmBias});
-        fillers = out.fillers;
-      } else {
-        const merged: FillerSpan[] = [];
-        for (const win of speechWindows) {
-          checkAborted(signal);
-          if (win.samples.length < 1600) continue;
-          const out = await uhm.detect(win.samples, 16000, {bias: opts.uhmBias});
-          merged.push(...remapFillersToPackedSegments(out.fillers, win.segments));
-        }
-        fillers = merged.sort((a, b) => a.start - b.start);
-      }
+      out = await runAntWorker(
+        {
+          mode: 'uhm',
+          samples: pcm16k,
+          sampleRate: 16000,
+          profile,
+          uhmBias: opts.uhmBias,
+        },
+        onProgress,
+        signal,
+        false,
+      );
       logStageTiming('Uhm', profile, {
         audioSec: durationSec,
-        loadMs,
-        inferMs: performance.now() - inferStart,
+        loadMs: out.loadMs,
+        inferMs: out.inferMs,
         backend: 'wasm',
-        note: usePacked ? `packed ${activeSec.toFixed(1)}s/${durationSec.toFixed(1)}s` : undefined,
+        note: out.note,
       });
       succeeded = true;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        disposeWarmAntModel();
+        await disposeWarmAntModelAsync(1200);
       }
     }
 
+    const fillers = out.fillers;
     const cutAudio = fillers.length > 0 ? cutFillersFromPCM(pcm16k, 16000, fillers) : pcm16k;
     if (opts.onPcm16kReady) {
       opts.onPcm16kReady({samples: cutAudio, durationSec: cutAudio.length / 16000 || durationSec});
@@ -431,38 +435,32 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
 
   // Standalone Who
   if (mode === 'who') {
-    const loadStart = performance.now();
-    const who = await getOrLoadAntModel(
-      'who',
-      'Who',
-      profile,
-      () => Who.load(getAntLoadOpts(profile, 'Who', onProgress)),
-      onProgress,
-      signal,
-    );
-    const loadMs = performance.now() - loadStart;
     let turns: SpeakerTurn[];
     let succeeded = false;
     try {
-      checkAborted(signal);
-      onProgress({text: 'Labeling speakers (Who)...', percent: 75});
-      const inferStart = performance.now();
-      const diarized = await who.diarize(pcm16k, {sampleRate: 16000});
+      const out = await runAntWorker(
+        {
+          mode: 'who',
+          samples: pcm16k,
+          sampleRate: 16000,
+          profile,
+          minSpeakerShare: opts.minSpeakerShare,
+        },
+        onProgress,
+        signal,
+        true,
+      );
       logStageTiming('Who', profile, {
         audioSec: durationSec,
-        loadMs,
-        inferMs: performance.now() - inferStart,
+        loadMs: out.loadMs,
+        inferMs: out.inferMs,
         backend: 'wasm',
       });
-      const filtered =
-        opts.minSpeakerShare > 0
-          ? diarized.keepingSpeakers({minimumShare: opts.minSpeakerShare})
-          : diarized;
-      turns = filtered.turns.map((t) => ({speaker: t.speaker, start: t.start, end: t.end}));
+      turns = out.turns;
       succeeded = true;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        disposeWarmAntModel();
+        await disposeWarmAntModelAsync(1200);
       }
     }
 
@@ -496,52 +494,33 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
   const resultId = `${buildFileCacheKey(file.name, file.size, file.lastModified)}::${engineUsed}::${timestampGranularity}${carriedTurns.length > 0 ? '::who' : ''}`;
 
   if (engineUsed === 'voz') {
-    const loadStart = performance.now();
-    const voz = await getOrLoadAntModel(
-      'voz',
-      'Voz',
-      profile,
-      () =>
-        Voz.load({
-          ...getAntLoadOpts(profile, 'Voz', onProgress),
-          gpu: profile.hasWebGPU,
-        }),
-      onProgress,
-      signal,
-    );
-    const loadMs = performance.now() - loadStart;
     let succeeded = false;
     try {
-      checkAborted(signal);
-      const isGpu = Boolean(voz.info?.gpu);
-      backendUsed = isGpu ? 'webgpu' : 'wasm';
-      const backendLabel = isGpu ? 'WebGPU' : 'CPU';
-      onProgress({text: `Transcribing (Voz · ${backendLabel})...`, percent: 72});
-      const out = await voz.transcribe(pcm16k, {
-        sampleRate: 16000,
-        onProgress: (fraction) => {
-          const pct = Math.min(99, Math.round(72 + fraction * 27));
-          onProgress({text: `Transcribing (Voz · ${backendLabel}) ${Math.round(fraction * 100)}%`, percent: pct});
-        },
-      });
+      const out = await runAntWorker(
+        {mode: 'voz', samples: pcm16k, sampleRate: 16000, profile},
+        onProgress,
+        signal,
+        true,
+      );
+      backendUsed = out.gpu ? 'webgpu' : 'wasm';
       processingMs = Math.round(out.processingTime * 1000);
       logStageTiming('Voz', profile, {
         audioSec: out.duration || durationSec,
-        loadMs,
+        loadMs: out.loadMs,
         inferMs: processingMs,
         backend: backendUsed,
-        note: `build=${voz.info?.build ?? '?'}, gpuMode=${(voz.info as {gpuMode?: string} | undefined)?.gpuMode ?? 'n/a'}`,
+        note: `build=${out.build ?? '?'}, gpuMode=${out.gpuMode ?? 'n/a'}`,
       });
-      words = out.words.map((w) => ({text: w.text, start: w.start, end: w.end}));
+      words = out.words;
       succeeded = true;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        disposeWarmAntModel();
+        await disposeWarmAntModelAsync(1200);
       }
     }
   } else {
-    // Free any warm Ant model and let its worker exit before allocating heavy ORT ASR workers.
-    await disposeWarmAntModelAsync(120);
+    // Free any warm Ant worker and its nested threads/WebGPU before allocating heavy ORT ASR workers.
+    await disposeWarmAntModelAsync(1200);
 
     if (engineUsed === 'phonon-2.5') {
       if (warmWhisperWorker) {
@@ -616,13 +595,6 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
 
   await saveResultToHistory(result);
   return result;
-}
-
-function toTransferableSamples(samples: Float32Array): Float32Array {
-  if (samples.byteOffset === 0 && samples.byteLength === samples.buffer.byteLength) {
-    return samples;
-  }
-  return samples.slice();
 }
 
 function runPhononWorker(

@@ -257,6 +257,18 @@ export default function App() {
     }
   }, [notifyEnabled]);
 
+  useEffect(() => {
+    const syncPermission = () => {
+      setNotifyPermission(getNotificationPermission());
+    };
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
+
   const handleToggleNotifications = async () => {
     const currentPerm = getNotificationPermission();
     setNotifyPermission(currentPerm);
@@ -267,16 +279,32 @@ export default function App() {
     if (currentPerm === 'default') {
       const nextPerm = await requestNotificationPermission();
       setNotifyPermission(nextPerm);
-      setNotifyEnabled(nextPerm === 'granted');
+      const granted = nextPerm === 'granted';
+      setNotifyEnabled(granted);
+      if (granted) {
+        void showDesktopNotification({
+          title: 'System notifications enabled',
+          body: "You'll be notified when jobs finish.",
+        });
+      }
       return;
     }
-    setNotifyEnabled((prev) => !prev);
+    const next = !notifyEnabled;
+    setNotifyEnabled(next);
+    if (next) {
+      void showDesktopNotification({
+        title: 'System notifications enabled',
+        body: "You'll be notified when jobs finish.",
+      });
+    }
   };
 
   const handleJobComplete = useCallback(
     (info: CompletionNotificationInput) => {
-      if (!notifyEnabled || getNotificationPermission() !== 'granted') return;
-      showDesktopNotification(buildCompletionNotification(info));
+      const perm = getNotificationPermission();
+      setNotifyPermission(perm);
+      if (!notifyEnabled || perm !== 'granted') return;
+      void showDesktopNotification(buildCompletionNotification(info));
     },
     [notifyEnabled],
   );
@@ -1336,7 +1364,15 @@ export default function App() {
             onTimeUpdate={setCurrentTimeSec}
             onSeeked={setCurrentTimeSec}
             onSeek={handleSeek}
-            onRun={handleRun}
+            onRun={() => {
+              if (notifyEnabled && getNotificationPermission() === 'default') {
+                void requestNotificationPermission().then((nextPerm) => {
+                  setNotifyPermission(nextPerm);
+                  setNotifyEnabled(nextPerm === 'granted');
+                });
+              }
+              void handleRun();
+            }}
             onCancel={handleCancel}
             onSelectTool={selectTool}
             onAddFiles={handleAddFiles}

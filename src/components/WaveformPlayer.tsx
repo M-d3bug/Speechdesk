@@ -32,51 +32,62 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     setLocalDuration(durationSec);
   }, [durationSec]);
 
-  // Decode normalized waveform peaks cleanly from the active blob URL
+  // Decode normalized waveform peaks off the hardware audio thread using OfflineAudioContext
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setPeaks([]);
-    const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
-    if (!AudioCtx || !src) return;
+    const OfflineCtx =
+      window.OfflineAudioContext ||
+      (window as unknown as {webkitOfflineAudioContext?: typeof OfflineAudioContext})
+        .webkitOfflineAudioContext;
+    if (!OfflineCtx || !src) return;
+
+    const MAX_PREVIEW_BYTES = 80 * 1024 * 1024;
+    const fallbackPeaks = () =>
+      Array.from({length: BAR_COUNT}, (_, i) => 0.18 + Math.abs(Math.sin(i * 0.42)) * 0.48);
 
     const decode = async () => {
       try {
-        const res = await fetch(src);
-        const buf = await res.arrayBuffer();
-        const ctx = new AudioCtx();
-        try {
-          const decoded = await ctx.decodeAudioData(buf);
-          if (cancelled) return;
-          setLocalDuration(decoded.duration);
-          const channel = decoded.getChannelData(0);
-          const blockSize = Math.max(1, Math.floor(channel.length / BAR_COUNT));
-          const nextPeaks: number[] = [];
-          let max = 0.001;
-          for (let i = 0; i < BAR_COUNT; i++) {
-            const start = i * blockSize;
-            const end = Math.min(channel.length, start + blockSize);
-            let sum = 0;
-            const step = Math.max(1, Math.floor((end - start) / 64));
-            let count = 0;
-            for (let j = start; j < end; j += step) {
-              const v = Math.abs(channel[j]);
-              if (v > sum) sum = v;
-              count += 1;
-            }
-            const val = count > 0 ? sum : 0;
-            nextPeaks.push(val);
-            if (val > max) max = val;
-          }
-          setPeaks(nextPeaks.map((p) => Math.max(0.12, p / max)));
-        } finally {
-          await ctx.close().catch(() => {});
+        const res = await fetch(src, {signal: controller.signal});
+        const contentLen = Number(res.headers.get('content-length') || 0);
+        if (contentLen > MAX_PREVIEW_BYTES) {
+          if (!cancelled) setPeaks(fallbackPeaks());
+          return;
         }
+        const blob = await res.blob();
+        if (cancelled) return;
+        if (blob.size > MAX_PREVIEW_BYTES) {
+          setPeaks(fallbackPeaks());
+          return;
+        }
+        const buf = await blob.arrayBuffer();
+        if (cancelled) return;
+        const ctx = new OfflineCtx(1, 1, 16000);
+        const decoded = await ctx.decodeAudioData(buf);
+        if (cancelled) return;
+        setLocalDuration(decoded.duration);
+        const channel = decoded.getChannelData(0);
+        const blockSize = Math.max(1, Math.floor(channel.length / BAR_COUNT));
+        const nextPeaks: number[] = [];
+        let max = 0.001;
+        for (let i = 0; i < BAR_COUNT; i++) {
+          const start = i * blockSize;
+          const end = Math.min(channel.length, start + blockSize);
+          let peak = 0;
+          const step = Math.max(1, Math.floor((end - start) / 64));
+          for (let j = start; j < end; j += step) {
+            const v = Math.abs(channel[j]);
+            if (v > peak) peak = v;
+          }
+          nextPeaks.push(peak);
+          if (peak > max) max = peak;
+        }
+        setPeaks(nextPeaks.map((p) => Math.max(0.12, p / max)));
       } catch {
-        // Fallback smoothly to calm neutral bars if browser cannot decode preview buffer
+        // Fallback smoothly to calm neutral bars if aborted or browser cannot decode preview buffer
         if (!cancelled) {
-          setPeaks(
-            Array.from({length: BAR_COUNT}, (_, i) => 0.18 + Math.abs(Math.sin(i * 0.42)) * 0.48),
-          );
+          setPeaks(fallbackPeaks());
         }
       }
     };
@@ -84,6 +95,7 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     decode();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [src]);
 

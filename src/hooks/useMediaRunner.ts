@@ -104,6 +104,7 @@ export function useMediaRunner({
     setIsRunning(true);
     setErrorText('');
     userPinnedRef.current = false;
+    let pendingNotification: CompletionNotificationInput | null = null;
 
     try {
       if (queue.length === 0) return;
@@ -125,14 +126,14 @@ export function useMediaRunner({
       const runStartedAt = performance.now();
       const stageTimings: StageTiming[] = [];
       const pcm16kMap = new Map<string, PredecodedPcm16k>();
+      const workingItems = new Map<string, BatchQueueItem>();
+      const latestProcessedWav = new Map<string, {blob: Blob; measuredLUFS?: number | null}>();
 
       try {
         if (preset) {
           const totalSteps = preset.steps.length;
-          const workingItems = new Map<string, BatchQueueItem>();
           const itemEngines = new Map<string, EngineChoice>();
           const itemLanguages = new Map<string, string>();
-          const latestProcessedWav = new Map<string, {blob: Blob; measuredLUFS?: number | null}>();
           const failedIds = new Set<string>();
 
           for (const item of targets) {
@@ -372,7 +373,7 @@ export function useMediaRunner({
                   setStatusText('');
                   setProgressPct(null);
                   stageTimings.push({mode: stepMode, ms: Math.round(performance.now() - stageStartedAt)});
-                  onJobComplete?.({
+                  pendingNotification = {
                     ok: false,
                     label: runLabel,
                     completedCount,
@@ -381,7 +382,7 @@ export function useMediaRunner({
                     elapsedMs: Math.round(performance.now() - runStartedAt),
                     stageTimings: [...stageTimings],
                     errorMessage: message,
-                  });
+                  };
                   return;
                 }
               }
@@ -389,7 +390,7 @@ export function useMediaRunner({
 
             stageTimings.push({mode: stepMode, ms: Math.round(performance.now() - stageStartedAt)});
             if (stepMode !== 'transcribe') {
-              await disposeWarmAntModelAsync(120);
+              await disposeWarmAntModelAsync(1200);
             }
           }
         } else {
@@ -512,7 +513,7 @@ export function useMediaRunner({
                 setErrorText(message);
                 setStatusText('');
                 setProgressPct(null);
-                onJobComplete?.({
+                pendingNotification = {
                   ok: false,
                   label: runLabel,
                   completedCount,
@@ -520,7 +521,7 @@ export function useMediaRunner({
                   isBatch: false,
                   elapsedMs: Math.round(performance.now() - runStartedAt),
                   errorMessage: message,
-                });
+                };
                 return;
               }
             }
@@ -528,6 +529,8 @@ export function useMediaRunner({
         }
       } finally {
         pcm16kMap.clear();
+        workingItems.clear();
+        latestProcessedWav.clear();
       }
 
       const elapsedMs = Math.round(performance.now() - runStartedAt);
@@ -539,7 +542,7 @@ export function useMediaRunner({
           setStatusText('');
           const errMsg = `Failed on all ${failedCount} file(s).`;
           setErrorText(errMsg);
-          onJobComplete?.({
+          pendingNotification = {
             ok: false,
             label: runLabel,
             completedCount,
@@ -548,10 +551,10 @@ export function useMediaRunner({
             elapsedMs,
             stageTimings,
             errorMessage: errMsg,
-          });
+          };
         } else if (failedCount > 0) {
           setStatusText(`${completedCount} done, ${failedCount} failed · ${elapsedText}`);
-          onJobComplete?.({
+          pendingNotification = {
             ok: true,
             label: runLabel,
             completedCount,
@@ -559,10 +562,10 @@ export function useMediaRunner({
             isBatch: true,
             elapsedMs,
             stageTimings,
-          });
+          };
         } else {
           setStatusText(`Done · ${completedCount} files · ${elapsedText}`);
-          onJobComplete?.({
+          pendingNotification = {
             ok: true,
             label: runLabel,
             completedCount,
@@ -570,12 +573,12 @@ export function useMediaRunner({
             isBatch: true,
             elapsedMs,
             stageTimings,
-          });
+          };
         }
       } else if (targets.length === 1) {
         setStatusText(`Done · ${elapsedText}`);
         setProgressPct(100);
-        onJobComplete?.({
+        pendingNotification = {
           ok: true,
           label: runLabel,
           completedCount,
@@ -583,7 +586,7 @@ export function useMediaRunner({
           isBatch: false,
           elapsedMs,
           stageTimings,
-        });
+        };
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -595,7 +598,7 @@ export function useMediaRunner({
         setErrorText(message);
         setStatusText('');
         setProgressPct(null);
-        onJobComplete?.({
+        pendingNotification = {
           ok: false,
           label: activeToolLabel,
           completedCount: 0,
@@ -603,16 +606,19 @@ export function useMediaRunner({
           isBatch: queue.length > 1,
           elapsedMs: 0,
           errorMessage: message,
-        });
+        };
       }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
-      // Explicitly release ORT/WebGPU/WASM resources before terminating workers.
+      // Explicitly release Ant/ORT/WebGPU/WASM workers before notifying completion.
       await disposeWarmWorkersAsync();
       setIsRunning(false);
       setActiveRunLabel('');
+      if (pendingNotification) {
+        onJobComplete?.(pendingNotification);
+      }
     }
   };
 

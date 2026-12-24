@@ -75,6 +75,7 @@ async function disposeAllSessions() {
   cachedEncBuf = null;
   cachedVocab = null;
   cachedProvider = null;
+  webgpuEncoderFailed = false;
   cachedMelFilterbank = null;
   cachedHann400 = null;
 }
