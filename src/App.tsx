@@ -6,7 +6,6 @@ import {ControlPanel, type ToolMeta} from './components/ControlPanel';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {HistoryPanel} from './components/HistoryPanel';
 import {ModelHeaderWordmark, ModelIcon} from './components/ModelMarks';
-import {MockupPreview} from './components/MockupPreview';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {ResultPanel} from './components/ResultPanel';
@@ -243,6 +242,21 @@ export default function App() {
     });
     refreshStorageAndHistory();
   }, [refreshStorageAndHistory]);
+
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const sync = () => {
+      document.documentElement.style.setProperty('--header-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1035,7 +1049,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)] transition-colors duration-150">
-      <header className="sticky top-0 z-30 bg-[var(--canvas)]/95 backdrop-blur-sm border-b border-[var(--border)]">
+      <header ref={headerRef} className="sticky top-0 z-30 bg-[var(--canvas)]/95 backdrop-blur-sm border-b border-[var(--border)]">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <a
             href="#studio"
@@ -1326,7 +1340,6 @@ export default function App() {
       />
 
       <OfflineIndicator />
-      <MockupPreview />
     </div>
   );
 }

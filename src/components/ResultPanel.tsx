@@ -362,157 +362,8 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {result.mode === 'transcribe' && result.words.length > 0 && (
-            <div
-              role="group"
-              aria-label="Transcript timestamp view"
-              className="inline-flex rounded-md border border-[var(--border-strong)] bg-[var(--surface-muted)] p-0.5 mr-0.5"
-            >
-              <button
-                type="button"
-                aria-pressed={transcriptView === 'phrases'}
-                onClick={() => setTranscriptView('phrases')}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                  transcriptView === 'phrases'
-                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                }`}
-              >
-                Phrases
-              </button>
-              <button
-                type="button"
-                aria-pressed={transcriptView === 'words'}
-                onClick={() => {
-                  setIsEditing(false);
-                  setTranscriptView('words');
-                }}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                  transcriptView === 'words'
-                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                }`}
-              >
-                Words
-              </button>
-            </div>
-          )}
-
-          {result.words.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={handleCopyTranscript}
-                aria-label={copied ? 'Copied transcript' : 'Copy transcript to clipboard'}
-                className="swiss-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                {copied ? (
-                  <Check className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.6} aria-hidden="true" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
-                )}
-                {copied ? 'Copied' : 'Copy'}
-              </button>
-
-              {PRIMARY_FORMATS.map((fmt) => (
-                <button
-                  key={fmt}
-                  type="button"
-                  onClick={() => triggerExport(fmt)}
-                  className="swiss-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
-                  .{fmt.toUpperCase()}
-                </button>
-              ))}
-
-              <div ref={menuRef} className="relative">
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={moreOpen}
-                  onClick={() => setMoreOpen((v) => !v)}
-                  className="swiss-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors whitespace-nowrap shrink-0"
-                >
-                  More
-                  <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
-                </button>
-
-                {moreOpen && (
-                  <div
-                    role="menu"
-                    aria-label="Additional export formats and subtitle wrapping"
-                    className="swiss-reveal absolute right-0 mt-1.5 w-64 bg-[var(--surface)] border border-[var(--border-strong)] rounded-md py-1 z-20 shadow-lg"
-                  >
-                    {EXTRA_FORMATS.map((fmt) => {
-                      const meta = TRANSCRIPT_FORMAT_META.find((m) => m.id === fmt)!;
-                      return (
-                        <button
-                          key={fmt}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => triggerExport(fmt)}
-                          className="w-full text-left px-3 py-2 hover:bg-[var(--surface-hover)] transition-colors flex items-baseline justify-between gap-2"
-                        >
-                          <span className="text-xs font-medium text-[var(--ink)]">{meta.label}</span>
-                          <span className="text-xs text-[var(--ink-muted)] truncate">
-                            {meta.description}
-                          </span>
-                        </button>
-                      );
-                    })}
-
-                    {onChangeSubtitleWrap && (
-                      <div className="mt-1 pt-2 px-3 pb-2 border-t border-[var(--border)] space-y-2">
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                          Subtitle Wrapping
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="space-y-1">
-                            <span className="block text-[11px] text-[var(--ink-secondary)]">
-                              Chars / line
-                            </span>
-                            <input
-                              type="number"
-                              min={16}
-                              max={120}
-                              aria-label="Max characters per subtitle line"
-                              value={subtitleWrap.maxCharsPerLine}
-                              onChange={(e) => {
-                                const v = Math.max(16, Math.min(120, Number(e.target.value) || 42));
-                                onChangeSubtitleWrap({...subtitleWrap, maxCharsPerLine: v});
-                              }}
-                              className="w-full px-2 py-1 text-xs font-mono-nums bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="block text-[11px] text-[var(--ink-secondary)]">
-                              Max lines
-                            </span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={4}
-                              aria-label="Max subtitle lines"
-                              value={subtitleWrap.maxLines}
-                              onChange={(e) => {
-                                const v = Math.max(1, Math.min(4, Number(e.target.value) || 2));
-                                onChangeSubtitleWrap({...subtitleWrap, maxLines: v});
-                              }}
-                              className="w-full px-2 py-1 text-xs font-mono-nums bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
-                            />
-                          </label>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          {result.outputWavBlob && (
+        {result.outputWavBlob && (
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => onDownloadBlob(`${result.fileName}.processed.wav`, result.outputWavBlob!)}
@@ -521,8 +372,8 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
               <Download className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
               Download WAV
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {result.mode === 'ear' && (() => {
@@ -672,7 +523,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                 </div>
               )}
             </div>
-            <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border)] border-t border-[var(--border)]">
+            <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
               {total > 0 &&
                 result.fillers.map((f, idx) => {
                   const isKept = excludedFillerSet.has(idx);
@@ -791,7 +642,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
             </div>
           )}
 
-          <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border)] border-t border-[var(--border)]">
+          <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
             {result.turns.length === 0 ? (
               <p className="py-4 text-sm text-[var(--ink-muted)]">No distinct speaker turns detected.</p>
             ) : (
@@ -819,196 +670,344 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
       )}
 
       {result.mode === 'transcribe' && (
-        <div className="space-y-3">
+        <div>
           {result.words.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="relative flex-1 min-w-[180px] max-w-xs">
-                <Search
-                  className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  aria-label="Search transcript"
-                  placeholder="Search transcript..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && matchingLineIndices.length > 0) {
-                      e.preventDefault();
-                      jumpToMatch(e.shiftKey ? -1 : 1);
-                    }
-                  }}
-                  className="w-full pl-8 pr-7 py-1.5 text-xs bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded-md text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
-                />
-                {searchQuery && (
+            <div className="sticky top-[var(--header-h,64px)] z-20 -mx-1 px-1 py-2.5 bg-[var(--canvas)] border-b border-[var(--border)] space-y-2">
+              <div className="flex flex-wrap items-center gap-1">
+                <div
+                  role="group"
+                  aria-label="Transcript timestamp view"
+                  className="inline-flex rounded-md border border-[var(--border-strong)] bg-[var(--surface-muted)] p-0.5 mr-0.5"
+                >
                   <button
                     type="button"
-                    aria-label="Clear search"
-                    onClick={() => setSearchQuery('')}
-                    className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink)] absolute right-1 top-1/2 -translate-y-1/2"
-                  >
-                    <X className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {searchQuery.trim() && (
-                  <div className="inline-flex items-center gap-1 text-xs font-mono-nums text-[var(--ink-secondary)] mr-1">
-                    <span>
-                      {matchingLineIndices.length > 0
-                        ? `${(matchCursor % matchingLineIndices.length) + 1}/${matchingLineIndices.length}`
-                        : '0/0'}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Previous match"
-                      disabled={matchingLineIndices.length === 0}
-                      onClick={() => jumpToMatch(-1)}
-                      className="p-1 rounded hover:bg-[var(--surface-hover)] disabled:opacity-30"
-                    >
-                      <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Next match"
-                      disabled={matchingLineIndices.length === 0}
-                      onClick={() => jumpToMatch(1)}
-                      className="p-1 rounded hover:bg-[var(--surface-hover)] disabled:opacity-30"
-                    >
-                      <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-
-                {speakers.length > 0 && onUpdateSpeakerNames && (
-                  <button
-                    type="button"
-                    aria-expanded={showSpeakers}
-                    onClick={() => setShowSpeakers((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                      showSpeakers
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]'
-                        : 'bg-[var(--surface-muted)] text-[var(--ink)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                    aria-pressed={transcriptView === 'phrases'}
+                    onClick={() => setTranscriptView('phrases')}
+                    className={`px-2 py-1 text-xs font-medium rounded transition-colors ${
+                      transcriptView === 'phrases'
+                        ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                     }`}
                   >
-                    <Users className="w-3.5 h-3.5" aria-hidden="true" />
-                    Speakers ({speakers.length})
+                    Phrases
                   </button>
-                )}
-
-                {onUndo && onRedo && (
-                  <div className="inline-flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      disabled={!canUndo}
-                      onClick={onUndo}
-                      aria-label="Undo transcript edit"
-                      title="Undo (Ctrl/⌘+Z)"
-                      className="p-1.5 text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors disabled:opacity-35"
-                    >
-                      <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canRedo}
-                      onClick={onRedo}
-                      aria-label="Redo transcript edit"
-                      title="Redo (Ctrl/⌘+Shift+Z)"
-                      className="p-1.5 text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors disabled:opacity-35"
-                    >
-                      <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-
-                {onUpdateWords && (
                   <button
                     type="button"
-                    aria-pressed={showReplace}
-                    onClick={() => setShowReplace((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                      showReplace
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]'
-                        : 'bg-[var(--surface-muted)] text-[var(--ink)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
-                    }`}
-                  >
-                    <Replace className="w-3.5 h-3.5" aria-hidden="true" />
-                    Replace
-                  </button>
-                )}
-
-                {onUpdateWords && (
-                  <button
-                    type="button"
-                    aria-pressed={isEditing}
+                    aria-pressed={transcriptView === 'words'}
                     onClick={() => {
-                      setTranscriptView('phrases');
-                      setIsEditing((v) => !v);
+                      setIsEditing(false);
+                      setTranscriptView('words');
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                      isEditing
-                        ? 'bg-[var(--accent-btn)] text-[var(--accent-ink)] border-[var(--accent-btn)]'
-                        : 'bg-[var(--surface-muted)] text-[var(--ink)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                    className={`px-2 py-1 text-xs font-medium rounded transition-colors ${
+                      transcriptView === 'words'
+                        ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                     }`}
                   >
-                    <Pencil className="w-3 h-3" aria-hidden="true" />
-                    {isEditing ? 'Done editing' : 'Edit text'}
+                    Words
                   </button>
-                )}
-              </div>
-            </div>
-          )}
+                </div>
 
-          {showReplace && onUpdateWords && result.words.length > 0 && (
-            <div className="swiss-reveal bg-[var(--surface-muted)] border border-[var(--border)] rounded-md px-3 py-2 flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                aria-label="Replace with"
-                placeholder="Replace with..."
-                value={replaceQuery}
-                onChange={(e) => setReplaceQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchQuery) {
-                    e.preventDefault();
-                    handleReplaceAll();
-                  }
-                }}
-                className="flex-1 min-w-[140px] max-w-xs px-2.5 py-1 text-xs bg-[var(--surface)] border border-[var(--border-strong)] rounded text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
-              />
-              <button
-                type="button"
-                aria-pressed={matchCase}
-                aria-label="Match case"
-                title="Match case"
-                onClick={() => setMatchCase((v) => !v)}
-                className={`swiss-btn px-2 py-1 text-xs font-mono-nums font-semibold rounded border transition-colors ${
-                  matchCase
-                    ? 'bg-[var(--accent-btn)] text-[var(--accent-ink)] border-[var(--accent-btn)]'
-                    : 'bg-[var(--surface)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
-                }`}
-              >
-                Aa
-              </button>
-              <button
-                type="button"
-                disabled={!searchQuery}
-                onClick={handleReplaceAll}
-                className="swiss-btn px-2.5 py-1 text-xs font-medium text-[var(--accent-ink)] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] disabled:opacity-40 rounded transition-colors whitespace-nowrap"
-              >
-                Replace all
-              </button>
-              {replaceNotice && (
-                <span role="status" className="text-xs font-mono-nums text-[var(--accent)]">
-                  {replaceNotice}
-                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyTranscript}
+                  aria-label={copied ? 'Copied transcript' : 'Copy transcript to clipboard'}
+                  className="swiss-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  {copied ? (
+                    <Check className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.6} aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
+                  )}
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+
+                {PRIMARY_FORMATS.map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => triggerExport(fmt)}
+                    className="swiss-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
+                    .{fmt.toUpperCase()}
+                  </button>
+                ))}
+
+                <div ref={menuRef} className="relative">
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={moreOpen}
+                    onClick={() => setMoreOpen((v) => !v)}
+                    className="swiss-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    More
+                    <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+
+                  {moreOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Additional export formats and subtitle wrapping"
+                      className="swiss-reveal absolute right-0 mt-1.5 w-64 bg-[var(--surface)] border border-[var(--border-strong)] rounded-md py-1 z-30 shadow-lg"
+                    >
+                      {EXTRA_FORMATS.map((fmt) => {
+                        const meta = TRANSCRIPT_FORMAT_META.find((m) => m.id === fmt)!;
+                        return (
+                          <button
+                            key={fmt}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => triggerExport(fmt)}
+                            className="w-full text-left px-3 py-2 hover:bg-[var(--surface-hover)] transition-colors flex items-baseline justify-between gap-2"
+                          >
+                            <span className="text-xs font-medium text-[var(--ink)]">{meta.label}</span>
+                            <span className="text-xs text-[var(--ink-muted)] truncate">
+                              {meta.description}
+                            </span>
+                          </button>
+                        );
+                      })}
+
+                      {onChangeSubtitleWrap && (
+                        <div className="mt-1 pt-2 px-3 pb-2 border-t border-[var(--border)] space-y-2">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                            Subtitle Wrapping
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="space-y-1">
+                              <span className="block text-[11px] text-[var(--ink-secondary)]">
+                                Chars / line
+                              </span>
+                              <input
+                                type="number"
+                                min={16}
+                                max={120}
+                                aria-label="Max characters per subtitle line"
+                                value={subtitleWrap.maxCharsPerLine}
+                                onChange={(e) => {
+                                  const v = Math.max(16, Math.min(120, Number(e.target.value) || 42));
+                                  onChangeSubtitleWrap({...subtitleWrap, maxCharsPerLine: v});
+                                }}
+                                className="w-full px-2 py-1 text-xs font-mono-nums bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="block text-[11px] text-[var(--ink-secondary)]">
+                                Max lines
+                              </span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={4}
+                                aria-label="Max subtitle lines"
+                                value={subtitleWrap.maxLines}
+                                onChange={(e) => {
+                                  const v = Math.max(1, Math.min(4, Number(e.target.value) || 2));
+                                  onChangeSubtitleWrap({...subtitleWrap, maxLines: v});
+                                }}
+                                className="w-full px-2 py-1 text-xs font-mono-nums bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="relative flex-1 min-w-[180px] max-w-xs">
+                  <Search
+                    className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    strokeWidth={1.6}
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Search transcript"
+                    placeholder="Search transcript..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && matchingLineIndices.length > 0) {
+                        e.preventDefault();
+                        jumpToMatch(e.shiftKey ? -1 : 1);
+                      }
+                    }}
+                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded-md text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={() => setSearchQuery('')}
+                      className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink)] absolute right-1 top-1/2 -translate-y-1/2"
+                    >
+                      <X className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {searchQuery.trim() && (
+                    <div className="inline-flex items-center gap-1 text-xs font-mono-nums text-[var(--ink-secondary)] mr-1">
+                      <span>
+                        {matchingLineIndices.length > 0
+                          ? `${(matchCursor % matchingLineIndices.length) + 1}/${matchingLineIndices.length}`
+                          : '0/0'}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Previous match"
+                        disabled={matchingLineIndices.length === 0}
+                        onClick={() => jumpToMatch(-1)}
+                        className="p-1 rounded hover:bg-[var(--surface-hover)] disabled:opacity-30"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Next match"
+                        disabled={matchingLineIndices.length === 0}
+                        onClick={() => jumpToMatch(1)}
+                        className="p-1 rounded hover:bg-[var(--surface-hover)] disabled:opacity-30"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+
+                  {speakers.length > 0 && onUpdateSpeakerNames && (
+                    <button
+                      type="button"
+                      aria-expanded={showSpeakers}
+                      onClick={() => setShowSpeakers((v) => !v)}
+                      className={`swiss-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                        showSpeakers
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]'
+                          : 'bg-[var(--surface-muted)] text-[var(--ink)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                      Speakers ({speakers.length})
+                    </button>
+                  )}
+
+                  {onUndo && onRedo && (
+                    <div className="inline-flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={!canUndo}
+                        onClick={onUndo}
+                        aria-label="Undo transcript edit"
+                        title="Undo (Ctrl/⌘+Z)"
+                        className="swiss-btn p-1.5 text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors disabled:opacity-35"
+                      >
+                        <Undo2 className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canRedo}
+                        onClick={onRedo}
+                        aria-label="Redo transcript edit"
+                        title="Redo (Ctrl/⌘+Shift+Z)"
+                        className="swiss-btn p-1.5 text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors disabled:opacity-35"
+                      >
+                        <Redo2 className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+
+                  {onUpdateWords && (
+                    <button
+                      type="button"
+                      aria-pressed={showReplace}
+                      onClick={() => setShowReplace((v) => !v)}
+                      className={`swiss-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                        showReplace
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]'
+                          : 'bg-[var(--surface-muted)] text-[var(--ink)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      <Replace className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                      Replace
+                    </button>
+                  )}
+
+                  {onUpdateWords && (
+                    <button
+                      type="button"
+                      aria-pressed={isEditing}
+                      onClick={() => {
+                        setTranscriptView('phrases');
+                        setIsEditing((v) => !v);
+                      }}
+                      className={`swiss-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                        isEditing
+                          ? 'bg-[var(--accent-btn)] text-[var(--accent-ink)] border-[var(--accent-btn)]'
+                          : 'bg-[var(--surface-muted)] text-[var(--ink)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      <Pencil className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                      {isEditing ? 'Done editing' : 'Edit text'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {showReplace && onUpdateWords && (
+                <div className="swiss-reveal bg-[var(--surface-muted)] border border-[var(--border)] rounded-md px-3 py-2 flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    aria-label="Replace with"
+                    placeholder="Replace with..."
+                    value={replaceQuery}
+                    onChange={(e) => setReplaceQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && searchQuery) {
+                        e.preventDefault();
+                        handleReplaceAll();
+                      }
+                    }}
+                    className="flex-1 min-w-[140px] max-w-xs px-2.5 py-1 text-xs bg-[var(--surface)] border border-[var(--border-strong)] rounded text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  <button
+                    type="button"
+                    aria-pressed={matchCase}
+                    aria-label="Match case"
+                    title="Match case"
+                    onClick={() => setMatchCase((v) => !v)}
+                    className={`swiss-btn px-2 py-1 text-xs font-mono-nums font-semibold rounded border transition-colors ${
+                      matchCase
+                        ? 'bg-[var(--accent-btn)] text-[var(--accent-ink)] border-[var(--accent-btn)]'
+                        : 'bg-[var(--surface)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    Aa
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!searchQuery}
+                    onClick={handleReplaceAll}
+                    className="swiss-btn px-2.5 py-1 text-xs font-medium text-[var(--accent-ink)] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] disabled:opacity-40 rounded transition-colors whitespace-nowrap"
+                  >
+                    Replace all
+                  </button>
+                  {replaceNotice && (
+                    <span role="status" className="text-xs font-mono-nums text-[var(--accent)]">
+                      {replaceNotice}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           )}
 
           {showSpeakers && speakers.length > 0 && onUpdateSpeakerNames && (
-            <div className="swiss-reveal bg-[var(--surface-muted)] border border-[var(--border)] rounded-md px-3.5 py-2.5 flex flex-wrap items-center gap-3">
+            <div className="swiss-reveal mt-3 bg-[var(--surface-muted)] border border-[var(--border)] rounded-md px-3.5 py-2.5 flex flex-wrap items-center gap-3">
               {speakers.map((spk) => (
                 <label
                   key={spk}
@@ -1028,7 +1027,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
             </div>
           )}
 
-          <div className="max-h-[480px] lg:max-h-[calc(100vh-330px)] overflow-y-auto border-t border-[var(--border)]">
+          <div className={result.words.length === 0 ? 'border-t border-[var(--border)] mt-3' : 'mt-1'}>
             {result.words.length === 0 ? (
               <p className="py-6 text-sm text-[var(--ink-muted)]">No speech segments detected.</p>
             ) : transcriptView === 'words' ? (
@@ -1079,7 +1078,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                       ref={(el) => {
                         lineRefs.current.set(idx, el);
                       }}
-                      className={`grid grid-cols-1 sm:grid-cols-[148px_1fr] gap-1.5 sm:gap-4 px-2.5 py-3 items-baseline transition-colors rounded ${
+                      className={`scroll-mt-[220px] grid grid-cols-1 sm:grid-cols-[148px_1fr] gap-1.5 sm:gap-4 px-2.5 py-3 items-baseline transition-colors rounded ${
                         isCurrentMatch
                           ? 'bg-[var(--highlight)]'
                           : lineActive

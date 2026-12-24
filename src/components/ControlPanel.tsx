@@ -206,7 +206,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   return (
     <aside
       aria-label="Source and controls"
-      className="space-y-6 lg:sticky lg:top-[84px] lg:pr-7 lg:border-r lg:border-[var(--border)] lg:min-h-[calc(100vh-112px)]"
+      className="space-y-6 lg:sticky lg:top-[calc(var(--header-h,64px)+20px)] lg:pr-7 lg:border-r lg:border-[var(--border)] lg:min-h-[calc(100vh-112px)]"
     >
       {/* Source / Dropzone / Batch Queue Section */}
       <div className="space-y-3 pb-6 border-b border-[var(--border)]">
