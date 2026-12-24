@@ -2,6 +2,7 @@ import {env, pipeline} from '@huggingface/transformers';
 import type {ComputeBackend, TimestampGranularity, WordSpan} from '../types';
 import {packSpeechWindows, remapPackedTime, splitSegmentToWords} from '../utils/audioMath';
 import {
+  computeWorkerThreads,
   normalizeWhisperLanguage,
   resolveWhisperFallbackDtype,
   type WhisperDtypeConfig,
@@ -12,23 +13,27 @@ env.useBrowserCache = true;
 if (env.backends?.onnx?.wasm) {
   env.backends.onnx.wasm.simd = true;
   env.backends.onnx.wasm.proxy = false;
-  env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
-    ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1))
-    : 1;
+  env.backends.onnx.wasm.numThreads = computeWorkerThreads(
+    navigator.hardwareConcurrency || 4,
+    Boolean(self.crossOriginIsolated),
+  );
   env.backends.onnx.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
 }
 if (env.backends?.onnx?.webgpu) {
   env.backends.onnx.webgpu.powerPreference = 'high-performance';
 }
 
-interface WhisperMsg {
-  samples: Float32Array;
-  language?: string | null;
-  model: string;
-  dtype: WhisperDtypeConfig;
-  useWebGPU: boolean;
-  timestampGranularity: TimestampGranularity;
-}
+type WhisperMsg =
+  | {type: 'dispose'}
+  | {
+      type?: 'run';
+      samples: Float32Array;
+      language?: string | null;
+      model: string;
+      dtype: WhisperDtypeConfig;
+      useWebGPU: boolean;
+      timestampGranularity: TimestampGranularity;
+    };
 
 interface WhisperChunk {
   text: string;
@@ -284,6 +289,13 @@ async function runSingleEncoderChunk(
 }
 
 self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
+  if (e.data.type === 'dispose') {
+    await disposeCachedTranscriber();
+    webgpuFailedForModel.clear();
+    (self as unknown as Worker).postMessage({type: 'disposed'});
+    return;
+  }
+
   const {samples, language, model, dtype, useWebGPU, timestampGranularity} = e.data;
 
   try {

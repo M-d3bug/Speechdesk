@@ -23,39 +23,6 @@ export async function requestNotificationPermission(): Promise<BrowserNotificati
   }
 }
 
-export function playCompletionChime(ok: boolean): void {
-  if (typeof window === 'undefined') return;
-  const AudioCtx =
-    window.AudioContext || (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
-  if (!AudioCtx) return;
-
-  try {
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const notes = ok ? [523.25, 659.25] : [349.23, 277.18];
-
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
-      gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
-      gain.gain.exponentialRampToValueAtTime(0.06, now + idx * 0.11 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.24);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.11);
-      osc.stop(now + idx * 0.11 + 0.26);
-    });
-
-    window.setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 600);
-  } catch {
-    // Ignore autoplay/audio device restrictions
-  }
-}
-
 export function showDesktopNotification(payload: CompletionNotificationPayload): void {
   if (getNotificationPermission() !== 'granted') return;
   try {

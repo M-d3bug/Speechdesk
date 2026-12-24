@@ -94,11 +94,11 @@ test('computeWorkflowProgress and formatWorkflowStatus scale across steps and fi
 
   assert.equal(
     formatWorkflowStatus('uhm', 1, 3, 0, 1, 'demo.wav', 'Trimming...'),
-    'Step 2/3 (Uhm) · Trimming...',
+    'Uhm 2/3 · Trimming...',
   );
   assert.equal(
     formatWorkflowStatus('who', 1, 3, 1, 2, 'b.mp4', 'Diarizing...'),
-    'Step 2/3 (Who) · [2/2] b.mp4 · Diarizing...',
+    'Who 2/3 · 2/2 · Diarizing...',
   );
 
   // Stage-first progress rises monotonically across files inside each stage

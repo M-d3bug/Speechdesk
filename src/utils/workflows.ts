@@ -22,31 +22,31 @@ export const WORKFLOW_PRESETS: WorkflowPreset[] = [
     id: 'clear-transcribe',
     label: 'Clear → Transcribe',
     steps: ['clear', 'transcribe'],
-    description: 'Denoise and normalize loudness, then transcribe.',
+    description: 'Clean audio, then transcribe.',
   },
   {
     id: 'clear-uhm-transcribe',
     label: 'Clear → Uhm → Transcribe',
     steps: ['clear', 'uhm', 'transcribe'],
-    description: 'Clean audio, trim fillers, then transcribe.',
+    description: 'Clean, trim fillers, transcribe.',
   },
   {
     id: 'clear-who-transcribe',
     label: 'Clear → Who → Transcribe',
     steps: ['clear', 'who', 'transcribe'],
-    description: 'Clean audio, detect speaker turns, then transcribe with labels.',
+    description: 'Clean, detect speakers, transcribe.',
   },
   {
     id: 'ear-transcribe',
     label: 'Ear → Transcribe',
     steps: ['ear', 'transcribe'],
-    description: 'Identify spoken language for Whisper, then transcribe.',
+    description: 'Detect language, then transcribe.',
   },
   {
     id: 'full-pipeline',
     label: 'Clear → Uhm → Who → Transcribe',
     steps: ['clear', 'uhm', 'who', 'transcribe'],
-    description: 'Full cleanup, filler removal, speaker turns, and transcript.',
+    description: 'Clean, trim, diarize, transcribe.',
   },
 ];
 
@@ -141,10 +141,10 @@ export function formatWorkflowStatus(
   totalSteps: number,
   fileIndex: number,
   totalFiles: number,
-  fileName: string,
+  _fileName: string,
   text: string,
 ): string {
-  const stepLabel = `Step ${stepIndex + 1}/${totalSteps} (${WORKFLOW_STEP_LABELS[stepMode]})`;
-  const fileLabel = totalFiles > 1 ? ` · [${fileIndex + 1}/${totalFiles}] ${fileName}` : '';
+  const stepLabel = `${WORKFLOW_STEP_LABELS[stepMode]} ${stepIndex + 1}/${totalSteps}`;
+  const fileLabel = totalFiles > 1 ? ` · ${fileIndex + 1}/${totalFiles}` : '';
   return `${stepLabel}${fileLabel} · ${text}`;
 }

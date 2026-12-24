@@ -129,6 +129,18 @@ export function getLanguageDisplayName(language: string | null | undefined): str
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
+export function computeWorkerThreads(
+  hardwareConcurrency: number,
+  crossOriginIsolated: boolean,
+): number {
+  if (!crossOriginIsolated) return 1;
+  const cores = Math.max(1, Math.floor(hardwareConcurrency || 1));
+  if (cores <= 2) return 1;
+  if (cores <= 4) return cores - 1;
+  // Cap at physical-core count (~half of logical HT threads) to avoid cache thrashing & thermal throttling on laptop CPUs.
+  return Math.max(2, Math.min(8, Math.floor(cores / 2)));
+}
+
 export function deriveDeviceProfile(
   ramGB: number,
   hasWebGPU: boolean,

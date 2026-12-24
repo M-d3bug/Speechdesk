@@ -2,7 +2,6 @@ import {Bell, BellOff, HardDrive, History, Moon, Sun, X} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppBrandIcon} from './components/AppBrandIcon';
 import {CacheManagerModal} from './components/CacheManagerModal';
-import {CompletionToast, type CompletionToastItem} from './components/CompletionToast';
 import {ControlPanel, type ToolMeta} from './components/ControlPanel';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {HistoryPanel} from './components/HistoryPanel';
@@ -23,7 +22,6 @@ import {detectDeviceProfile} from './services/device';
 import {
   type BrowserNotificationPermission,
   getNotificationPermission,
-  playCompletionChime,
   requestNotificationPermission,
   showDesktopNotification,
 } from './services/notifications';
@@ -90,8 +88,7 @@ const TRANSCRIBE_TOOL: ToolMeta = {
   id: 'transcribe',
   label: 'Transcribe',
   shortLabel: 'Transcribe',
-  description:
-    'Convert speech in audio or video directly into timestamped text using Phonon-2.5 or Whisper.',
+  description: 'Speech to timestamped text.',
 };
 
 const STANDALONE_UTILITIES: ToolMeta[] = [
@@ -99,25 +96,25 @@ const STANDALONE_UTILITIES: ToolMeta[] = [
     id: 'clear',
     label: 'Clean Audio',
     shortLabel: 'Clear',
-    description: 'Denoise and normalize speech loudness at 48 kHz using Clear.',
+    description: 'Denoise and normalize at 48 kHz.',
   },
   {
     id: 'uhm',
     label: 'Detect Fillers',
     shortLabel: 'Uhm',
-    description: 'Locate acoustic hesitation fillers and export a trimmed WAV using Uhm.',
+    description: 'Detect and cut hesitation fillers.',
   },
   {
     id: 'who',
     label: 'Diarize Speakers',
     shortLabel: 'Who',
-    description: 'Segment speaker turns and timestamps without running transcription using Who.',
+    description: 'Detect speaker turns and timestamps.',
   },
   {
     id: 'ear',
     label: 'Identify Language',
     shortLabel: 'Ear',
-    description: 'Estimate spoken language candidates directly from audio using Ear.',
+    description: 'Identify spoken language from audio.',
   },
 ];
 
@@ -178,8 +175,6 @@ export default function App() {
   const [notifyPermission, setNotifyPermission] = useState<BrowserNotificationPermission>(() =>
     getNotificationPermission(),
   );
-  const [completionToast, setCompletionToast] = useState<CompletionToastItem | null>(null);
-  const toastIdRef = useRef(0);
 
   const [queue, setQueue] = useState<BatchQueueItem[]>([]);
   const [activeQueueId, setActiveQueueId] = useState<string | null>(null);
@@ -262,41 +257,26 @@ export default function App() {
     }
   }, [notifyEnabled]);
 
-  const handleEnableDesktopAlerts = useCallback(async () => {
-    const nextPerm = await requestNotificationPermission();
-    setNotifyPermission(nextPerm);
-    if (nextPerm === 'granted') {
-      setNotifyEnabled(true);
-    }
-  }, []);
-
   const handleToggleNotifications = async () => {
-    if (!notifyEnabled) {
-      setNotifyEnabled(true);
-      if (getNotificationPermission() === 'default') {
-        const perm = await requestNotificationPermission();
-        setNotifyPermission(perm);
-      }
+    const currentPerm = getNotificationPermission();
+    setNotifyPermission(currentPerm);
+    if (currentPerm === 'unsupported' || currentPerm === 'denied') {
+      setNotifyEnabled(false);
       return;
     }
-    setNotifyEnabled(false);
+    if (currentPerm === 'default') {
+      const nextPerm = await requestNotificationPermission();
+      setNotifyPermission(nextPerm);
+      setNotifyEnabled(nextPerm === 'granted');
+      return;
+    }
+    setNotifyEnabled((prev) => !prev);
   };
 
   const handleJobComplete = useCallback(
     (info: CompletionNotificationInput) => {
-      if (!notifyEnabled) return;
-      const payload = buildCompletionNotification(info);
-      toastIdRef.current += 1;
-      setCompletionToast({
-        id: toastIdRef.current,
-        ok: info.ok,
-        title: payload.title,
-        body: payload.body,
-      });
-      playCompletionChime(info.ok);
-      if (getNotificationPermission() === 'granted') {
-        showDesktopNotification(payload);
-      }
+      if (!notifyEnabled || getNotificationPermission() !== 'granted') return;
+      showDesktopNotification(buildCompletionNotification(info));
     },
     [notifyEnabled],
   );
@@ -334,6 +314,7 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      uhmPcmCacheRef.current.clear();
       disposeWarmWorkers();
       if (prevAudioUrlRef.current) URL.revokeObjectURL(prevAudioUrlRef.current);
       if (prevOriginalUrlRef.current) URL.revokeObjectURL(prevOriginalUrlRef.current);
@@ -395,6 +376,9 @@ export default function App() {
           ? prev
           : {resultId: result.id, stack: createHistory(result.excludedFillerIndices ?? [])},
       );
+    } else {
+      // Release decoded Float32Array PCM caches when not inspecting Uhm filler cuts.
+      uhmPcmCacheRef.current.clear();
     }
   }, [result?.id, result?.mode]);
 
@@ -495,6 +479,7 @@ export default function App() {
 
   const handleReplaceSingleFile = (nextFiles: File[]) => {
     if (nextFiles.length === 0) return;
+    uhmPcmCacheRef.current.clear();
     const nextQueue = nextFiles.map((f) => createQueueItem(f));
     setQueue(nextQueue);
     setActiveQueueId(nextQueue.length === 1 ? nextQueue[0].id : null);
@@ -507,8 +492,14 @@ export default function App() {
 
   const handleRemoveQueueItem = (id: string) => {
     setQueue((prev) => {
+      const removed = prev.find((item) => item.id === id);
+      if (removed) {
+        const src = removed.originalFile ?? removed.file;
+        uhmPcmCacheRef.current.delete(buildFileCacheKey(src.name, src.size, src.lastModified));
+      }
       const next = removeQueueItem(prev, id);
       if (next.length === 0) {
+        uhmPcmCacheRef.current.clear();
         setActiveQueueId(null);
         setResult(null);
         updateAudioPreview(null);
@@ -540,6 +531,7 @@ export default function App() {
   };
 
   const handleClearQueue = () => {
+    uhmPcmCacheRef.current.clear();
     setQueue([]);
     setActiveQueueId(null);
     setResult(null);
@@ -615,6 +607,7 @@ export default function App() {
   };
 
   const handleClearAllCache = async () => {
+    uhmPcmCacheRef.current.clear();
     disposeWarmWorkers();
     await clearAllCaches();
     setResult(null);
@@ -1170,34 +1163,44 @@ export default function App() {
 
             <PWAInstallButton />
 
-            <button
-              type="button"
-              aria-pressed={notifyEnabled}
-              onClick={handleToggleNotifications}
-              aria-label={
-                notifyEnabled
-                  ? 'Disable completion notifications'
-                  : 'Enable completion notifications'
-              }
-              title={
-                notifyEnabled
-                  ? notifyPermission === 'granted'
-                    ? 'Desktop + sound alerts on (click to mute)'
-                    : 'Toast + chime alerts on (click to mute)'
-                  : 'Completion alerts off (click to enable)'
-              }
-              className={`swiss-btn w-9 h-9 inline-flex items-center justify-center rounded border shrink-0 cursor-pointer ${
-                notifyEnabled
-                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--surface-hover)]'
-                  : 'border-[var(--border-strong)] bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
-              }`}
-            >
-              {notifyEnabled ? (
-                <Bell className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
-              ) : (
-                <BellOff className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
-              )}
-            </button>
+            {notifyPermission !== 'unsupported' && (() => {
+              const alertsActive = notifyEnabled && notifyPermission === 'granted';
+              return (
+                <button
+                  type="button"
+                  aria-pressed={alertsActive}
+                  disabled={notifyPermission === 'denied'}
+                  onClick={handleToggleNotifications}
+                  aria-label={
+                    notifyPermission === 'denied'
+                      ? 'System notifications blocked'
+                      : alertsActive
+                        ? 'Disable system notifications'
+                        : 'Enable system notifications'
+                  }
+                  title={
+                    notifyPermission === 'denied'
+                      ? 'Notifications blocked in browser settings'
+                      : alertsActive
+                        ? 'System notifications on'
+                        : notifyPermission === 'granted'
+                          ? 'System notifications off'
+                          : 'Enable system notifications'
+                  }
+                  className={`swiss-btn w-9 h-9 inline-flex items-center justify-center rounded border shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
+                    alertsActive
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--surface-hover)]'
+                      : 'border-[var(--border-strong)] bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  {alertsActive ? (
+                    <Bell className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
+                  ) : (
+                    <BellOff className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
+                  )}
+                </button>
+              );
+            })()}
 
             <button
               type="button"
@@ -1411,12 +1414,12 @@ export default function App() {
                       <ModelIcon mode={mode} className="w-7 h-5" />
                     </div>
                     <h2 className="text-base font-semibold text-[var(--ink)]">
-                      {queue.length > 0 ? `Ready to run ${activeTool.label}` : 'No file loaded yet'}
+                      {queue.length > 0 ? `Ready to run` : 'Drop a file to start'}
                     </h2>
-                    <p className="text-sm text-[var(--ink-muted)] max-w-sm leading-relaxed">
+                    <p className="text-sm text-[var(--ink-muted)] max-w-xs leading-relaxed">
                       {queue.length > 0
-                        ? 'Adjust settings on the left and click the run button to inspect results here.'
-                        : 'Add audio or video on the left to preview the waveform, edit transcripts inline, and chain tools locally.'}
+                        ? 'Run from the left panel.'
+                        : 'Audio or video stays local in your browser.'}
                     </p>
                     {queue.length === 0 && (
                       <button
@@ -1424,7 +1427,7 @@ export default function App() {
                         onClick={handleLoadSample}
                         className="mt-1 px-3.5 py-2 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors"
                       >
-                        Load 2s sample speech WAV
+                        Load 2s sample
                       </button>
                     )}
                   </div>
@@ -1441,13 +1444,6 @@ export default function App() {
         onClose={() => setCacheModalOpen(false)}
         onCacheChanged={refreshStorageAndHistory}
         onClearAll={handleClearAllCache}
-      />
-
-      <CompletionToast
-        toast={completionToast}
-        permission={notifyPermission}
-        onEnableDesktopAlerts={handleEnableDesktopAlerts}
-        onDismiss={() => setCompletionToast(null)}
       />
 
       <OfflineIndicator />

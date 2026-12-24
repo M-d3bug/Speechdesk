@@ -13,12 +13,17 @@ import {
   remapWordsToPackedSegments,
 } from '../utils/melAndTdt';
 
+import {computeWorkerThreads} from '../utils/routing';
+
 const BASE = 'https://huggingface.co/enriqueag/phonon-2.5-onnx/resolve/main';
 
-interface PhononMsg {
-  samples: Float32Array;
-  useWebGPU: boolean;
-}
+type PhononMsg =
+  | {type: 'dispose'}
+  | {
+      type?: 'run';
+      samples: Float32Array;
+      useWebGPU: boolean;
+    };
 
 let cachedVocab: string[] | null = null;
 let cachedEncBuf: ArrayBuffer | null = null;
@@ -58,15 +63,38 @@ async function resetEncoderSession() {
   }
 }
 
+async function disposeAllSessions() {
+  if (cachedEncoderSession) {
+    await cachedEncoderSession.release().catch(() => {});
+    cachedEncoderSession = null;
+  }
+  if (cachedDecoderSession) {
+    await cachedDecoderSession.release().catch(() => {});
+    cachedDecoderSession = null;
+  }
+  cachedEncBuf = null;
+  cachedVocab = null;
+  cachedProvider = null;
+  cachedMelFilterbank = null;
+  cachedHann400 = null;
+}
+
 self.onmessage = async (e: MessageEvent<PhononMsg>) => {
+  if (e.data.type === 'dispose') {
+    await disposeAllSessions();
+    (self as unknown as Worker).postMessage({type: 'disposed'});
+    return;
+  }
+
   const {samples, useWebGPU} = e.data;
 
   try {
     ort.env.wasm.simd = true;
     ort.env.wasm.proxy = false;
-    ort.env.wasm.numThreads = self.crossOriginIsolated
-      ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1))
-      : 1;
+    ort.env.wasm.numThreads = computeWorkerThreads(
+      navigator.hardwareConcurrency || 4,
+      Boolean(self.crossOriginIsolated),
+    );
     ort.env.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
     if (ort.env.webgpu) {
       ort.env.webgpu.powerPreference = 'high-performance';
@@ -106,8 +134,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
         .split('\n')
         .map((l) => l.split(' ')[0]);
 
-      // Pin the tiny sequential LSTM decoder to 1 thread so per-token runs
-      // do not pay multi-thread barrier sync overhead across every emitted token.
+      // Keep the tiny sequential LSTM decoder on 1 thread without disabling QDQ fusion.
       cachedDecoderSession = await ort.InferenceSession.create(decBuf, {
         executionProviders: ['wasm'],
         executionMode: 'sequential',
@@ -116,7 +143,6 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
         graphOptimizationLevel: 'all',
         enableCpuMemArena: true,
         enableMemPattern: true,
-        extra: {session: {disable_quant_qdq: '1'}},
       } as ort.InferenceSession.SessionOptions);
     }
 

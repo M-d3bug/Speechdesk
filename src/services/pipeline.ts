@@ -57,8 +57,6 @@ export interface RunOptions {
   onPcm16kReady?: (pcm: PredecodedPcm16k) => void;
   /** When true, keep the loaded Ant model warm in memory for subsequent calls in the same batch stage. */
   keepAntWarm?: boolean;
-  /** When true (intermediate batch workflow steps), skip WAV blob encoding and ask Clear for 16 kHz output directly. */
-  skipWavOutput?: boolean;
   onProgress: (update: ProgressUpdate) => void;
 }
 
@@ -72,6 +70,34 @@ let warmAnt: {mode: AntMode; lowMemory: boolean; model: DisposableAnt} | null = 
 let warmPhononWorker: Worker | null = null;
 let warmWhisperWorker: Worker | null = null;
 
+function releaseWorkerGracefully(worker: Worker | null, timeoutMs = 1200): Promise<void> {
+  if (!worker) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.terminate();
+      resolve();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    worker.onmessage = (e) => {
+      if (e.data?.type === 'disposed') {
+        finish();
+      }
+    };
+    worker.onerror = finish;
+    try {
+      worker.postMessage({type: 'dispose'});
+    } catch {
+      finish();
+    }
+  });
+}
+
 export function disposeWarmAntModel(): void {
   if (warmAnt) {
     try {
@@ -83,12 +109,34 @@ export function disposeWarmAntModel(): void {
   }
 }
 
+export async function disposeWarmAntModelAsync(settleMs = 200): Promise<void> {
+  if (!warmAnt) return;
+  disposeWarmAntModel();
+  if (settleMs > 0) {
+    await new Promise((r) => setTimeout(r, settleMs));
+  }
+}
+
 export function disposeWarmWorkers(): void {
   disposeWarmAntModel();
   warmPhononWorker?.terminate();
   warmPhononWorker = null;
   warmWhisperWorker?.terminate();
   warmWhisperWorker = null;
+}
+
+export async function disposeWarmWorkersAsync(): Promise<void> {
+  const phonon = warmPhononWorker;
+  const whisper = warmWhisperWorker;
+  warmPhononWorker = null;
+  warmWhisperWorker = null;
+  const hadAnt = Boolean(warmAnt);
+  disposeWarmAntModel();
+  await Promise.all([
+    releaseWorkerGracefully(phonon),
+    releaseWorkerGracefully(whisper),
+    hadAnt ? new Promise((r) => setTimeout(r, 200)) : Promise.resolve(),
+  ]);
 }
 
 function checkAborted(signal?: AbortSignal) {
@@ -105,13 +153,14 @@ function getAntLoadOpts(
   return {
     assetsUrl: `${import.meta.env.BASE_URL}ant-web/`,
     lowMemory: profile.lowMemory,
+    threads: profile.threads,
     cache: true,
     stallSeconds: ANT_STALL_SECONDS,
     fetchSeconds: ANT_FETCH_SECONDS,
     onProgress: (fraction: number) => {
       if (fraction < 1) {
         onProgress({
-          text: `Downloading ${label} (${Math.round(fraction * 100)}%)...`,
+          text: `Downloading ${label} (${Math.round(fraction * 100)}%)`,
           percent: Math.round(fraction * 70),
         });
       }
@@ -128,15 +177,18 @@ async function getOrLoadAntModel<T extends DisposableAnt>(
   signal?: AbortSignal,
 ): Promise<T> {
   // Never keep ASR workers resident alongside an Ant model.
-  warmPhononWorker?.terminate();
-  warmPhononWorker = null;
-  warmWhisperWorker?.terminate();
-  warmWhisperWorker = null;
+  if (warmPhononWorker || warmWhisperWorker) {
+    const phonon = warmPhononWorker;
+    const whisper = warmWhisperWorker;
+    warmPhononWorker = null;
+    warmWhisperWorker = null;
+    await Promise.all([releaseWorkerGracefully(phonon), releaseWorkerGracefully(whisper)]);
+  }
 
   if (warmAnt && warmAnt.mode === mode && warmAnt.lowMemory === profile.lowMemory) {
     return warmAnt.model as T;
   }
-  disposeWarmAntModel();
+  await disposeWarmAntModelAsync(180);
 
   const loaded = await loadAntWithRetry(label, loader, {
     signal,
@@ -173,14 +225,13 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     let succeeded = false;
     try {
       checkAborted(signal);
-      onProgress({text: 'Enhancing speech (Clear)...', percent: 75});
-      const skipWav = Boolean(opts.skipWavOutput);
+      onProgress({text: 'Enhancing speech', percent: 75});
       const enhanced = await clear.enhance(samples, 48000, {
         targetLUFS: opts.lufsPreset,
-        outputSampleRate: skipWav ? 16000 : 48000,
+        outputSampleRate: 48000,
       });
-      const outRate = enhanced.sampleRate || (skipWav ? 16000 : 48000);
-      const wav = skipWav ? undefined : encodeWavBlob(enhanced.samples, outRate);
+      const outRate = enhanced.sampleRate || 48000;
+      const wav = encodeWavBlob(enhanced.samples, outRate);
       if (opts.onPcm16kReady) {
         const pcm16k =
           outRate === 16000 ? enhanced.samples : downsampleTo16k(enhanced.samples, outRate);
@@ -283,11 +334,12 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       }
     }
 
-    const cutAudio = cutFillersFromPCM(pcm16k, 16000, fillers);
+    const cutAudio = fillers.length > 0 ? cutFillersFromPCM(pcm16k, 16000, fillers) : pcm16k;
     if (opts.onPcm16kReady) {
       opts.onPcm16kReady({samples: cutAudio, durationSec: cutAudio.length / 16000 || durationSec});
     }
-    const skipWav = Boolean(opts.skipWavOutput);
+    // Preserve upstream 48 kHz Clear audio when Uhm runs in a chain and finds zero fillers.
+    const skipUnchangedChainedWav = Boolean(opts.predecodedPcm16k) && fillers.length === 0;
     const res: PipelineResult = {
       id: buildFileCacheKey(file.name, file.size, file.lastModified) + '::uhm',
       fileName: file.name,
@@ -297,7 +349,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       words: [],
       turns: [],
       fillers,
-      outputWavBlob: skipWav ? undefined : encodeWavBlob(cutAudio, 16000),
+      outputWavBlob: skipUnchangedChainedWav ? undefined : encodeWavBlob(cutAudio, 16000),
     };
     await saveResultToHistory(res);
     return res;
@@ -345,8 +397,8 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     return res;
   }
 
-  // Free any warm Ant model before loading heavy ASR workers (Phonon / Whisper).
-  disposeWarmAntModel();
+  // Free any warm Ant model and let its worker exit before allocating heavy ASR workers.
+  await disposeWarmAntModelAsync(220);
 
   // Pure Transcription mode by default; speaker turns only attached when explicitly chained from Who
   const engineUsed = chooseDirectEngine(opts.engine);
@@ -364,11 +416,21 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
   const resultId = `${buildFileCacheKey(file.name, file.size, file.lastModified)}::${engineUsed}::${timestampGranularity}${carriedTurns.length > 0 ? '::who' : ''}`;
 
   if (engineUsed === 'phonon-2.5') {
+    if (warmWhisperWorker) {
+      const w = warmWhisperWorker;
+      warmWhisperWorker = null;
+      await releaseWorkerGracefully(w);
+    }
     const out = await runPhononWorker(pcm16k, profile.hasWebGPU, onProgress, signal);
     words = out.words;
     backendUsed = out.backend;
     processingMs = out.processingMs;
   } else {
+    if (warmPhononWorker) {
+      const p = warmPhononWorker;
+      warmPhononWorker = null;
+      await releaseWorkerGracefully(p);
+    }
     const whisperCfg = resolveWhisperConfig(
       opts.whisperSize,
       profile.hasWebGPU,

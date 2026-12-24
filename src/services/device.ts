@@ -1,5 +1,5 @@
 import type {DeviceProfile} from '../types';
-import {deriveDeviceProfile} from '../utils/routing';
+import {computeWorkerThreads, deriveDeviceProfile} from '../utils/routing';
 
 export async function detectDeviceProfile(): Promise<DeviceProfile> {
   const nav = navigator as unknown as {
@@ -38,7 +38,7 @@ export async function detectDeviceProfile(): Promise<DeviceProfile> {
 
   const isolated = Boolean(typeof self !== 'undefined' && self.crossOriginIsolated);
   const hwThreads = typeof navigator !== 'undefined' ? nav.hardwareConcurrency || 4 : 4;
-  const threads = isolated ? Math.max(1, Math.min(8, hwThreads - 1)) : 1;
+  const threads = computeWorkerThreads(hwThreads, isolated);
 
   return deriveDeviceProfile(ramGB, hasWebGPU, hasWebGPUFp16, threads, isolated, isMobile);
 }

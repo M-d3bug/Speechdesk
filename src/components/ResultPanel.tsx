@@ -436,7 +436,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
             {result.timestampGranularity && result.mode === 'transcribe' && (
               <>
                 <span aria-hidden="true">·</span>
-                <span>{hasPreciseTiming ? 'Word-synced' : 'Balanced timing'}</span>
+                <span>{hasPreciseTiming ? 'Words' : 'Phrases'}</span>
               </>
             )}
             {result.durationSec > 0 && (
@@ -546,12 +546,12 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
       })()}
 
       {result.mode === 'clear' && (
-        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3.5 text-sm text-[var(--ink-secondary)]">
-          Enhanced 48 kHz studio audio is ready in the waveform player or via WAV download.
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3 text-sm text-[var(--ink-secondary)]">
+          48 kHz WAV ready
           {typeof result.measuredLUFS === 'number' && (
             <span className="text-[var(--ink)] font-mono-nums">
               {' '}
-              Input loudness measured at {result.measuredLUFS.toFixed(1)} LUFS.
+              · {result.measuredLUFS.toFixed(1)} LUFS
             </span>
           )}
         </div>
@@ -700,7 +700,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-[var(--ink-muted)]">
-                  Rename speakers below — custom names carry directly into Transcribe and exports.
+                  Rename speakers for exports.
                 </p>
                 <button
                   type="button"
@@ -1281,15 +1281,15 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
           (m) => m !== result.mode,
         );
         const detectedCode = result.mode === 'ear' ? normalizeWhisperLanguage(result.language) : undefined;
-        let heading = 'Continue on this file in';
+        let heading = 'Next step';
         if (result.mode === 'clear' && result.outputWavBlob) {
-          heading = 'Continue with cleaned audio in';
+          heading = 'Send cleaned audio to';
         } else if (result.mode === 'uhm' && result.outputWavBlob) {
-          heading = 'Continue with trimmed audio in';
+          heading = 'Send trimmed audio to';
         } else if (result.mode === 'who' && result.turns.length > 0) {
-          heading = 'Continue with speaker labels in';
+          heading = 'Send speaker turns to';
         } else if (result.mode === 'ear' && detectedCode) {
-          heading = `Continue with ${detectedCode.toUpperCase()} language in`;
+          heading = `Send ${detectedCode.toUpperCase()} to`;
         }
 
         return (

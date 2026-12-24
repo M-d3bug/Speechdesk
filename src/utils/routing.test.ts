@@ -4,6 +4,7 @@ import {
   attachSpeakersToWords,
   buildFileCacheKey,
   chooseDirectEngine,
+  computeWorkerThreads,
   deriveDeviceProfile,
   formatComputeModeLabel,
   getLanguageDisplayName,
@@ -11,6 +12,15 @@ import {
   resolveWhisperConfig,
   resolveWhisperFallbackDtype,
 } from './routing';
+
+test('computeWorkerThreads caps hyperthreaded laptop CPUs to physical-core counts', () => {
+  assert.equal(computeWorkerThreads(8, false), 1);
+  assert.equal(computeWorkerThreads(2, true), 1);
+  assert.equal(computeWorkerThreads(4, true), 3);
+  assert.equal(computeWorkerThreads(8, true), 4);
+  assert.equal(computeWorkerThreads(16, true), 8);
+  assert.equal(computeWorkerThreads(24, true), 8);
+});
 
 test('deriveDeviceProfile captures RAM, WebGPU, mobile, and shader-f16 capability', () => {
   const lowRam = deriveDeviceProfile(4, true, true);

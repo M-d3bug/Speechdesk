@@ -262,10 +262,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <Upload className="w-4 h-4 text-[var(--ink-secondary)]" aria-hidden="true" />
                 </span>
                 <span className="text-sm font-medium text-[var(--ink)]">
-                  Drop audio or video, or browse
+                  Drop media or browse
                 </span>
                 <span className="text-xs text-[var(--ink-muted)]">
-                  MP4, MKV, MOV, WebM, MP3, WAV, M4A, FLAC, OGG
+                  MP4, MOV, WebM, MP3, WAV, M4A
                 </span>
               </div>
             </label>
@@ -751,9 +751,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         )}
 
         {mode === 'ear' && (
-          <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-            Runs directly on the audio waveform and returns ranked language probabilities you can
-            carry into Whisper transcription.
+          <p className="text-xs text-[var(--ink-muted)]">
+            Ranks spoken languages from audio.
           </p>
         )}
 
@@ -781,7 +780,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
 
           {statusText && (
-            <p role="status" className="text-xs text-[var(--ink-secondary)] font-mono-nums leading-relaxed break-words">
+            <p
+              role="status"
+              title={statusText}
+              className="text-xs text-[var(--ink-secondary)] font-mono-nums truncate"
+            >
               {statusText}
             </p>
           )}

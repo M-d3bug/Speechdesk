@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {
-  disposeWarmAntModel,
-  disposeWarmWorkers,
+  disposeWarmAntModelAsync,
+  disposeWarmWorkersAsync,
   runAudioJob,
   type PredecodedPcm16k,
 } from '../services/pipeline';
@@ -25,7 +25,6 @@ import {
   type CompletionNotificationInput,
   type StageTiming,
   formatElapsedCompact,
-  formatStageTimings,
 } from '../utils/notifications';
 import {
   WORKFLOW_STEP_LABELS,
@@ -133,7 +132,7 @@ export function useMediaRunner({
           const workingItems = new Map<string, BatchQueueItem>();
           const itemEngines = new Map<string, EngineChoice>();
           const itemLanguages = new Map<string, string>();
-          const lastResults = new Map<string, PipelineResult>();
+          const latestProcessedWav = new Map<string, {blob: Blob; measuredLUFS?: number | null}>();
           const failedIds = new Set<string>();
 
           for (const item of targets) {
@@ -225,8 +224,6 @@ export function useMediaRunner({
                           pcm16kMap.set(baseItem.id, pcm);
                         },
                   keepAntWarm,
-                  skipWavOutput:
-                    isBatch && !isLastStep && (stepMode === 'clear' || stepMode === 'uhm'),
                   onProgress: ({text, percent}) => {
                     const statusLabel = formatWorkflowStatus(
                       stepMode,
@@ -262,7 +259,13 @@ export function useMediaRunner({
                   },
                 });
 
-                lastResults.set(baseItem.id, stepRes);
+                if (stepRes.outputWavBlob && (stepMode === 'clear' || stepMode === 'uhm')) {
+                  const prevWav = latestProcessedWav.get(baseItem.id);
+                  latestProcessedWav.set(baseItem.id, {
+                    blob: stepRes.outputWavBlob,
+                    measuredLUFS: stepRes.measuredLUFS ?? prevWav?.measuredLUFS ?? null,
+                  });
+                }
                 const langResolved = resolveWorkflowLanguage(stepMode, stepRes, stepLanguage);
                 if (langResolved.useWhisper) {
                   itemEngines.set(baseItem.id, 'whisper');
@@ -287,17 +290,27 @@ export function useMediaRunner({
                             carriedSpeakerTurns: workingItem.carriedSpeakerTurns,
                             carriedSpeakerNames: workingItem.carriedSpeakerNames,
                             status: 'queued',
-                            statusText: `Ready for step ${sIdx + 2}/${totalSteps} (${WORKFLOW_STEP_LABELS[preset.steps[sIdx + 1]]})`,
+                            statusText: `Next: ${WORKFLOW_STEP_LABELS[preset.steps[sIdx + 1]]} (${sIdx + 2}/${totalSteps})`,
                             progressPct: Math.round(((sIdx + 1) / totalSteps) * 100),
                           }
                         : it,
                     ),
                   );
                   if (!userPinnedRef.current && stepRes.outputWavBlob && !isBatch) {
-                    updateAudioPreview(workingItem.file);
+                    updateAudioPreview(workingItem.file, workingItem.originalFile);
                   }
                 } else {
                   pcm16kMap.delete(baseItem.id);
+                  const carriedWav = latestProcessedWav.get(baseItem.id);
+                  latestProcessedWav.delete(baseItem.id);
+                  const finalRes: PipelineResult =
+                    !stepRes.outputWavBlob && carriedWav
+                      ? {
+                          ...stepRes,
+                          outputWavBlob: carriedWav.blob,
+                          measuredLUFS: stepRes.measuredLUFS ?? carriedWav.measuredLUFS ?? null,
+                        }
+                      : stepRes;
                   completedCount++;
                   setQueue((prev) =>
                     prev.map((it) =>
@@ -310,9 +323,9 @@ export function useMediaRunner({
                             carriedSpeakerTurns: workingItem.carriedSpeakerTurns,
                             carriedSpeakerNames: workingItem.carriedSpeakerNames,
                             status: 'done',
-                            statusText: `Done (${preset.label})`,
+                            statusText: 'Done',
                             progressPct: 100,
-                            result: stepRes,
+                            result: finalRes,
                             error: undefined,
                           }
                         : it,
@@ -320,10 +333,10 @@ export function useMediaRunner({
                   );
 
                   if (!userPinnedRef.current) {
-                    setResult(stepRes);
+                    setResult(finalRes);
                     setActiveQueueId(baseItem.id);
                     updateAudioPreview(
-                      stepRes.outputWavBlob ?? workingItem.file,
+                      finalRes.outputWavBlob ?? workingItem.file,
                       workingItem.originalFile ?? baseItem.originalFile ?? baseItem.file,
                     );
                   }
@@ -374,7 +387,7 @@ export function useMediaRunner({
 
             stageTimings.push({mode: stepMode, ms: Math.round(performance.now() - stageStartedAt)});
             if (stepMode !== 'transcribe') {
-              disposeWarmAntModel();
+              await disposeWarmAntModelAsync(220);
             }
           }
         } else {
@@ -516,13 +529,12 @@ export function useMediaRunner({
 
       const elapsedMs = Math.round(performance.now() - runStartedAt);
       const elapsedText = formatElapsedCompact(elapsedMs);
-      const stageSummary = formatStageTimings(stageTimings);
 
       if (isBatch) {
         setProgressPct(100);
         if (failedCount > 0 && completedCount === 0) {
           setStatusText('');
-          const errMsg = `Batch failed on all ${failedCount} file(s). Inspect errors in the queue above.`;
+          const errMsg = `Failed on all ${failedCount} file(s).`;
           setErrorText(errMsg);
           onJobComplete?.({
             ok: false,
@@ -535,9 +547,7 @@ export function useMediaRunner({
             errorMessage: errMsg,
           });
         } else if (failedCount > 0) {
-          setStatusText(
-            `Finished in ${elapsedText} · ${completedCount} done, ${failedCount} failed${stageSummary ? ` · ${stageSummary}` : ''}`,
-          );
+          setStatusText(`${completedCount} done, ${failedCount} failed · ${elapsedText}`);
           onJobComplete?.({
             ok: true,
             label: runLabel,
@@ -548,9 +558,7 @@ export function useMediaRunner({
             stageTimings,
           });
         } else {
-          setStatusText(
-            `Finished in ${elapsedText} · ${completedCount} file(s)${stageSummary ? ` · ${stageSummary}` : ''}`,
-          );
+          setStatusText(`Done · ${completedCount} files · ${elapsedText}`);
           onJobComplete?.({
             ok: true,
             label: runLabel,
@@ -562,9 +570,7 @@ export function useMediaRunner({
           });
         }
       } else if (targets.length === 1) {
-        setStatusText(
-          `Done in ${elapsedText}${stageSummary ? ` · ${stageSummary}` : ''}`,
-        );
+        setStatusText(`Done · ${elapsedText}`);
         setProgressPct(100);
         onJobComplete?.({
           ok: true,
@@ -600,8 +606,8 @@ export function useMediaRunner({
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
-      // Keep workers warm across items in the same run, then release RAM/VRAM once idle.
-      disposeWarmWorkers();
+      // Explicitly release ORT/WebGPU/WASM resources before terminating workers.
+      await disposeWarmWorkersAsync();
       setIsRunning(false);
       setActiveRunLabel('');
     }
