@@ -60,6 +60,7 @@ export interface RunOptions {
 let warmAntWorker: Worker | null = null;
 let warmPhononWorker: Worker | null = null;
 let warmWhisperWorker: Worker | null = null;
+let warmThreads = 0;
 
 function releaseWorkerGracefully(worker: Worker | null, timeoutMs = 1200): Promise<void> {
   if (!worker) return Promise.resolve();
@@ -270,6 +271,10 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
   const {mode, profile, onProgress, signal, keepAntWarm = false} = opts;
   checkAborted(signal);
   await requestPersistentStorage();
+
+  // A loaded runtime cannot change its thread count, so start over when battery saver was toggled.
+  if (warmThreads !== profile.threads) await disposeWarmWorkersAsync();
+  warmThreads = profile.threads;
 
   if (!file) throw new Error('Please choose an audio or video file first.');
   checkAborted(signal);
@@ -528,7 +533,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
         warmWhisperWorker = null;
         await releaseWorkerGracefully(w);
       }
-      const out = await runPhononWorker(pcm16k, profile.hasWebGPU, onProgress, signal);
+      const out = await runPhononWorker(pcm16k, profile.hasWebGPU, profile.threads, onProgress, signal);
       words = out.words;
       backendUsed = out.backend;
       processingMs = out.processingMs;
@@ -556,6 +561,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
           model: whisperCfg.model,
           dtype: whisperCfg.dtype,
           useWebGPU: profile.hasWebGPU,
+          threads: profile.threads,
           timestampGranularity,
         },
         onProgress,
@@ -600,6 +606,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
 function runPhononWorker(
   samples: Float32Array,
   useWebGPU: boolean,
+  threads: number,
   onProgress: (u: ProgressUpdate) => void,
   signal?: AbortSignal,
 ): Promise<{words: WordSpan[]; backend: ComputeBackend; processingMs?: number}> {
@@ -658,7 +665,7 @@ function runPhononWorker(
       reject(new Error(err.message || 'Phonon worker failed.'));
     };
     const transferable = toTransferableSamples(samples);
-    worker.postMessage({samples: transferable, useWebGPU}, [transferable.buffer]);
+    worker.postMessage({samples: transferable, useWebGPU, threads}, [transferable.buffer]);
   });
 }
 
@@ -669,6 +676,7 @@ function runWhisperWorker(
     model: string;
     dtype: WhisperDtypeConfig;
     useWebGPU: boolean;
+    threads: number;
     timestampGranularity: TimestampGranularity;
   },
   onProgress: (u: ProgressUpdate) => void,

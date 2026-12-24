@@ -1,7 +1,10 @@
-import {mixDownChannels, resampleLinear} from '../utils/audioMath';
+import {createStreamResampler, mixDownChannels} from '../utils/audioMath';
+import {isMobileDevice} from './device';
 
 const STREAM_FIRST_EXTS = /\.(mkv|avi|flv|ts|m2ts|mts)$/i;
 const MAX_DIRECT_DECODE_BYTES = 120 * 1024 * 1024;
+// Decoding in one go holds the file and every channel in memory, which can crash a phone's browser tab.
+const MAX_DIRECT_DECODE_BYTES_MOBILE = 16 * 1024 * 1024;
 
 async function decodeWithMediabunny(
   file: File,
@@ -15,6 +18,12 @@ async function decodeWithMediabunny(
   const sink = new AudioBufferSink(track);
   const chunks: Float32Array[] = [];
   let totalSamples = 0;
+  let resampler: ReturnType<typeof createStreamResampler> | null = null;
+  let resamplerRate = 0;
+  const append = (samples: Float32Array) => {
+    chunks.push(samples);
+    totalSamples += samples.length;
+  };
 
   for await (const {buffer} of sink.buffers()) {
     const channels: Float32Array[] = [];
@@ -22,10 +31,14 @@ async function decodeWithMediabunny(
       channels.push(buffer.getChannelData(ch));
     }
     const mono = mixDownChannels(channels);
-    const resampled = resampleLinear(mono, buffer.sampleRate, targetRate);
-    chunks.push(resampled);
-    totalSamples += resampled.length;
+    if (!resampler || resamplerRate !== buffer.sampleRate) {
+      if (resampler) append(resampler.flush());
+      resampler = createStreamResampler(buffer.sampleRate, targetRate);
+      resamplerRate = buffer.sampleRate;
+    }
+    append(resampler.push(mono));
   }
+  if (resampler) append(resampler.flush());
 
   if (totalSamples === 0) {
     throw new Error('Decoded audio stream is empty.');
@@ -45,7 +58,8 @@ export async function decodeMediaToMono(
   file: File,
   targetRate: 16000 | 48000 = 16000,
 ): Promise<{samples: Float32Array; durationSec: number}> {
-  if (file.size > MAX_DIRECT_DECODE_BYTES || STREAM_FIRST_EXTS.test(file.name)) {
+  const maxDirectBytes = isMobileDevice() ? MAX_DIRECT_DECODE_BYTES_MOBILE : MAX_DIRECT_DECODE_BYTES;
+  if (file.size > maxDirectBytes || STREAM_FIRST_EXTS.test(file.name)) {
     return decodeWithMediabunny(file, targetRate);
   }
 

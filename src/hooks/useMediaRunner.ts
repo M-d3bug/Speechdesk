@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import {startKeepAlive} from '../services/keepAlive';
 import {
   disposeWarmAntModelAsync,
   disposeWarmWorkersAsync,
@@ -26,6 +27,7 @@ import {
   type StageTiming,
   formatElapsedCompact,
 } from '../utils/notifications';
+import type {AppSettings} from '../utils/settings';
 import {
   WORKFLOW_STEP_LABELS,
   applyStepHandoff,
@@ -51,6 +53,7 @@ interface UseMediaRunnerArgs {
   minSpeakerShare: number;
   selectedPresetId: string | null;
   profile: DeviceProfile;
+  settings: AppSettings;
   userPinnedRef: React.MutableRefObject<boolean>;
   setResult: React.Dispatch<React.SetStateAction<PipelineResult | null>>;
   setActiveQueueId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -75,6 +78,7 @@ export function useMediaRunner({
   minSpeakerShare,
   selectedPresetId,
   profile,
+  settings,
   userPinnedRef,
   setResult,
   setActiveQueueId,
@@ -101,6 +105,11 @@ export function useMediaRunner({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const stopKeepAlive = startKeepAlive({
+      screen: settings.keepScreenOn,
+      background: settings.runWithScreenOff,
+    });
+    const {keepModelLoaded} = settings;
     setIsRunning(true);
     setErrorText('');
     userPinnedRef.current = false;
@@ -189,7 +198,7 @@ export function useMediaRunner({
                   : stepLanguage;
               const keepAntWarm =
                 (stepMode !== 'transcribe' || stepEngine === 'voz') &&
-                fIdx < activeItems.length - 1;
+                (keepModelLoaded || fIdx < activeItems.length - 1);
 
               setQueue((prev) =>
                 prev.map((it) =>
@@ -440,7 +449,8 @@ export function useMediaRunner({
                 profile,
                 signal: controller.signal,
                 keepAntWarm:
-                  (mode !== 'transcribe' || engine === 'voz') && idx < targets.length - 1,
+                  (mode !== 'transcribe' || engine === 'voz') &&
+                  (keepModelLoaded || idx < targets.length - 1),
                 onProgress: ({text, percent}) => {
                   setStatusText(`${itemPrefix}${text}`);
                   if (percent !== undefined) {
@@ -613,7 +623,8 @@ export function useMediaRunner({
         abortRef.current = null;
       }
       // Explicitly release Ant/ORT/WebGPU/WASM workers before notifying completion.
-      await disposeWarmWorkersAsync();
+      if (!keepModelLoaded) await disposeWarmWorkersAsync();
+      stopKeepAlive();
       setIsRunning(false);
       setActiveRunLabel('');
       if (pendingNotification) {

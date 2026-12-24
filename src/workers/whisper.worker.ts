@@ -2,7 +2,6 @@ import {env, pipeline} from '@huggingface/transformers';
 import type {ComputeBackend, TimestampGranularity, WordSpan} from '../types';
 import {packSpeechWindows, remapPackedTime, splitSegmentToWords} from '../utils/audioMath';
 import {
-  computeWorkerThreads,
   normalizeWhisperLanguage,
   resolveWhisperFallbackDtype,
   type WhisperDtypeConfig,
@@ -13,11 +12,6 @@ env.useBrowserCache = true;
 if (env.backends?.onnx?.wasm) {
   env.backends.onnx.wasm.simd = true;
   env.backends.onnx.wasm.proxy = false;
-  env.backends.onnx.wasm.numThreads = computeWorkerThreads(
-    navigator.hardwareConcurrency || 4,
-    Boolean(self.crossOriginIsolated),
-    8,
-  );
   env.backends.onnx.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
 }
 if (env.backends?.onnx?.webgpu) {
@@ -33,6 +27,7 @@ type WhisperMsg =
       model: string;
       dtype: WhisperDtypeConfig;
       useWebGPU: boolean;
+      threads: number;
       timestampGranularity: TimestampGranularity;
     };
 
@@ -297,7 +292,8 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
     return;
   }
 
-  const {samples, language, model, dtype, useWebGPU, timestampGranularity} = e.data;
+  const {samples, language, model, dtype, useWebGPU, threads, timestampGranularity} = e.data;
+  if (env.backends?.onnx?.wasm) env.backends.onnx.wasm.numThreads = Math.min(threads, 8);
 
   try {
     const canUseGpu = useWebGPU && !webgpuFailedForModel.has(model);

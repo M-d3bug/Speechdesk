@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import {groupWordsIntoLines} from '../utils/audioMath';
 import type {BatchSummary} from '../utils/batchQueue';
+import {getModelNote} from '../utils/modelGuide';
 import {formatComputeModeLabel, WHISPER_LANGUAGE_OPTIONS} from '../utils/routing';
 import {formatSpeakerLabel} from '../utils/transcriptEdit';
 import {
@@ -188,11 +189,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
   const showVideoElement = isVideoPreviewAvailable && previewMode === 'video';
   const computeLabel = formatComputeModeLabel(profile);
+  const modelNote = getModelNote(mode, engine, whisperSize);
+
+  const captionLines = useMemo(
+    () => (showVideoElement && result ? groupWordsIntoLines(result.words) : []),
+    [showVideoElement, result?.words],
+  );
 
   const activeCaptionInfo = useMemo(() => {
-    if (!result || result.words.length === 0 || currentTimeSec < 0) return null;
-    const lines = groupWordsIntoLines(result.words);
-    const hit = lines.find(
+    if (!result || currentTimeSec < 0) return null;
+    const hit = captionLines.find(
       (l) => currentTimeSec >= l.start && currentTimeSec < Math.max(l.start + 0.15, l.end + 0.2),
     );
     if (!hit) return null;
@@ -201,7 +207,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       speakerLabel:
         hit.speaker !== undefined ? formatSpeakerLabel(hit.speaker, result.speakerNames) : null,
     };
-  }, [result, currentTimeSec]);
+  }, [result, captionLines, currentTimeSec]);
 
   return (
     <aside
@@ -749,11 +755,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
         )}
 
-        {mode === 'ear' && (
-          <p className="text-xs text-[var(--ink-muted)]">
-            Ranks spoken languages from audio.
+        <div
+          role="note"
+          aria-label="About this model"
+          className="rounded-md border border-[var(--border)] bg-[var(--surface-muted)] px-3 py-2.5 space-y-1 text-xs leading-relaxed"
+        >
+          <p className="text-[var(--ink)]">
+            <span className="font-semibold">Best for:</span> {modelNote.bestFor}
           </p>
-        )}
+          <p className="text-[var(--ink-muted)]">{modelNote.keepInMind}</p>
+        </div>
 
         {/* Primary Action CTA + Status */}
         <div className="space-y-2.5 pt-1">
