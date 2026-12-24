@@ -2,7 +2,15 @@ import type {DeviceProfile} from '../types';
 import {deriveDeviceProfile} from '../utils/routing';
 
 export async function detectDeviceProfile(): Promise<DeviceProfile> {
-  const ramGB = (navigator as unknown as {deviceMemory?: number}).deviceMemory ?? 4;
+  const nav = navigator as unknown as {
+    deviceMemory?: number;
+    hardwareConcurrency?: number;
+    userAgentData?: {mobile?: boolean};
+    userAgent?: string;
+  };
+  const isMobile =
+    nav.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod/i.test(nav.userAgent ?? '');
+  const ramGB = nav.deviceMemory ?? (isMobile ? 4 : 8);
   let hasWebGPU = false;
   let hasWebGPUFp16 = false;
 
@@ -29,8 +37,8 @@ export async function detectDeviceProfile(): Promise<DeviceProfile> {
   }
 
   const isolated = Boolean(typeof self !== 'undefined' && self.crossOriginIsolated);
-  const hwThreads = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-  const threads = isolated ? Math.min(8, hwThreads) : 1;
+  const hwThreads = typeof navigator !== 'undefined' ? nav.hardwareConcurrency || 4 : 4;
+  const threads = isolated ? Math.max(1, Math.min(8, hwThreads - 1)) : 1;
 
-  return deriveDeviceProfile(ramGB, hasWebGPU, hasWebGPUFp16, threads, isolated);
+  return deriveDeviceProfile(ramGB, hasWebGPU, hasWebGPUFp16, threads, isolated, isMobile);
 }

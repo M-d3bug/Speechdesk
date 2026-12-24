@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   cutFillersFromPCM,
+  downsampleTo16k,
   encodeWavBytes,
   exportTranscript,
   formatClockPrecise,
@@ -33,6 +34,22 @@ test('resampleLinear halves length when downsampling 48k -> 24k', () => {
   const out = resampleLinear(src, 48000, 24000);
   assert.equal(out.length, 240);
   assert.ok(Math.abs(out[0] - 0.25) < 1e-6);
+});
+
+test('downsampleTo16k decimates 48k -> 16k with unit DC gain and attenuates high frequencies', () => {
+  const dc = new Float32Array(480).fill(0.5);
+  const dcOut = downsampleTo16k(dc, 48000);
+  assert.equal(dcOut.length, 160);
+  assert.ok(Math.abs(dcOut[80] - 0.5) < 1e-5);
+
+  // 16 kHz sine at 48 kHz sample rate would alias to DC without low-pass filtering
+  const hf = new Float32Array(480);
+  for (let i = 0; i < hf.length; i++) {
+    hf[i] = Math.sin((2 * Math.PI * 16000 * i) / 48000);
+  }
+  const hfOut = downsampleTo16k(hf, 48000);
+  const peak = hfOut.slice(10, -10).reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  assert.ok(peak < 0.08, `expected strong high-frequency attenuation, got peak=${peak}`);
 });
 
 test('cutFillersFromPCM removes filler intervals cleanly', () => {

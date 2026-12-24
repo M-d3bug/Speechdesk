@@ -64,7 +64,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     ort.env.wasm.simd = true;
     ort.env.wasm.proxy = false;
     ort.env.wasm.numThreads = self.crossOriginIsolated
-      ? Math.min(8, navigator.hardwareConcurrency || 4)
+      ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1))
       : 1;
     ort.env.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
     if (ort.env.webgpu) {

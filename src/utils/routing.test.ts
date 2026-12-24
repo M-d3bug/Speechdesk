@@ -12,16 +12,19 @@ import {
   resolveWhisperFallbackDtype,
 } from './routing';
 
-test('deriveDeviceProfile captures RAM, WebGPU, and shader-f16 capability', () => {
+test('deriveDeviceProfile captures RAM, WebGPU, mobile, and shader-f16 capability', () => {
   const lowRam = deriveDeviceProfile(4, true, true);
   assert.equal(lowRam.lowMemory, true);
   assert.equal(lowRam.hasWebGPUFp16, true);
 
-  const noGpu = deriveDeviceProfile(8, false, false);
-  assert.equal(noGpu.lowMemory, true);
-  assert.equal(noGpu.hasWebGPU, false);
-  assert.equal(noGpu.threads, 1);
-  assert.equal(noGpu.crossOriginIsolated, false);
+  const desktopNoGpu = deriveDeviceProfile(8, false, false);
+  assert.equal(desktopNoGpu.lowMemory, false);
+  assert.equal(desktopNoGpu.hasWebGPU, false);
+  assert.equal(desktopNoGpu.threads, 1);
+  assert.equal(desktopNoGpu.crossOriginIsolated, false);
+
+  const mobile = deriveDeviceProfile(8, false, false, 4, true, true);
+  assert.equal(mobile.lowMemory, true);
 });
 
 test('formatComputeModeLabel reports WebGPU FP16, WebGPU, multi-thread CPU, and single-thread CPU', () => {

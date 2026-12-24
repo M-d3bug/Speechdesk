@@ -65,6 +65,42 @@ export function resampleLinear(
   return out;
 }
 
+// 15-tap symmetric low-pass Hamming-windowed sinc FIR (fc ≈ 7.2 kHz at 48 kHz), normalized to unit DC gain
+const LP_48K_TO_16K_RAW = [
+  -0.00405, -0.00791, -0.00285, 0.02581, 0.07524, 0.13019, 0.17148, 0.18618,
+  0.17148, 0.13019, 0.07524, 0.02581, -0.00285, -0.00791, -0.00405,
+];
+const LP_48K_TO_16K_SUM = LP_48K_TO_16K_RAW.reduce((acc, v) => acc + v, 0);
+const LP_48K_TO_16K = new Float32Array(LP_48K_TO_16K_RAW.map((v) => v / LP_48K_TO_16K_SUM));
+
+/** Fast anti-aliased decimation from 48 kHz mono PCM to 16 kHz (falls back to resampleLinear for other rates). */
+export function downsampleTo16k(input: Float32Array, fromRate: number): Float32Array {
+  if (fromRate === 16000 || input.length === 0) return input;
+  if (fromRate !== 48000) return resampleLinear(input, fromRate, 16000);
+  const outLen = Math.floor(input.length / 3);
+  if (outLen <= 0) return new Float32Array(0);
+  const out = new Float32Array(outLen);
+  const half = 7;
+  const maxIdx = input.length - 1;
+  for (let i = 0; i < outLen; i++) {
+    const center = i * 3;
+    let acc = 0;
+    if (center >= half && center + half <= maxIdx) {
+      for (let k = -half; k <= half; k++) {
+        acc += input[center + k] * LP_48K_TO_16K[k + half];
+      }
+    } else {
+      for (let k = -half; k <= half; k++) {
+        const idx = center + k;
+        const clamped = idx < 0 ? 0 : idx > maxIdx ? maxIdx : idx;
+        acc += input[clamped] * LP_48K_TO_16K[k + half];
+      }
+    }
+    out[i] = acc;
+  }
+  return out;
+}
+
 export function getActiveFillers(
   fillers: FillerSpan[],
   excludedIndices?: number[],

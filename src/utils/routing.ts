@@ -135,9 +135,10 @@ export function deriveDeviceProfile(
   hasWebGPUFp16 = false,
   threads = 1,
   crossOriginIsolated = false,
+  isMobile = false,
 ): DeviceProfile {
   return {
-    lowMemory: ramGB <= 4 || !hasWebGPU,
+    lowMemory: ramGB <= 4 || isMobile,
     hasWebGPU,
     hasWebGPUFp16,
     ramGB,

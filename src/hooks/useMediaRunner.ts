@@ -1,5 +1,10 @@
 import {useEffect, useRef, useState} from 'react';
-import {disposeWarmWorkers, runAudioJob} from '../services/pipeline';
+import {
+  disposeWarmAntModel,
+  disposeWarmWorkers,
+  runAudioJob,
+  type PredecodedPcm16k,
+} from '../services/pipeline';
 import type {
   AppMode,
   BatchQueueItem,
@@ -19,7 +24,7 @@ import {
 import {
   WORKFLOW_STEP_LABELS,
   applyStepHandoff,
-  computeWorkflowProgress,
+  computeStageWorkflowProgress,
   formatWorkflowStatus,
   getWorkflowPresetById,
   resolveWorkflowLanguage,
@@ -109,99 +114,305 @@ export function useMediaRunner({
 
       let completedCount = 0;
       let failedCount = 0;
+      const pcm16kMap = new Map<string, PredecodedPcm16k>();
 
-      for (let idx = 0; idx < targets.length; idx++) {
-        const current = targets[idx];
-        if (controller.signal.aborted) {
-          throw new DOMException('Cancelled', 'AbortError');
-        }
-
-        const itemPrefix = isBatch ? `[${idx + 1}/${targets.length}] ${current.file.name} · ` : '';
-
+      try {
         if (preset) {
           const totalSteps = preset.steps.length;
-          let workingItem: BatchQueueItem = current;
-          let stepEngine: EngineChoice = engine;
-          let stepLanguage: string = whisperLanguage;
-          let lastResult: PipelineResult | null = null;
+          const workingItems = new Map<string, BatchQueueItem>();
+          const itemEngines = new Map<string, EngineChoice>();
+          const itemLanguages = new Map<string, string>();
+          const lastResults = new Map<string, PipelineResult>();
+          const failedIds = new Set<string>();
+
+          for (const item of targets) {
+            workingItems.set(item.id, item);
+            itemEngines.set(item.id, engine);
+            itemLanguages.set(item.id, whisperLanguage);
+          }
 
           setStatusText(
             formatWorkflowStatus(
               preset.steps[0],
               0,
               totalSteps,
-              idx,
+              0,
               targets.length,
-              current.file.name,
+              targets[0].file.name,
               'Preparing...',
             ),
           );
-          setProgressPct(computeWorkflowProgress(0, totalSteps, idx, targets.length, 4));
+          setProgressPct(computeStageWorkflowProgress(0, totalSteps, 0, targets.length, 4));
           setQueue((prev) =>
             prev.map((it) =>
-              it.id === current.id
+              workingItems.has(it.id)
                 ? {
                     ...it,
-                    status: 'running',
+                    status: 'queued',
                     statusText: `Step 1/${totalSteps} (${WORKFLOW_STEP_LABELS[preset.steps[0]]})...`,
-                    progressPct: 4,
+                    progressPct: 0,
                     error: undefined,
                   }
                 : it,
             ),
           );
 
-          try {
-            for (let sIdx = 0; sIdx < totalSteps; sIdx++) {
+          for (let sIdx = 0; sIdx < totalSteps; sIdx++) {
+            const stepMode = preset.steps[sIdx];
+            const isLastStep = sIdx === totalSteps - 1;
+            const activeItems = targets.filter((t) => !failedIds.has(t.id));
+            if (activeItems.length === 0) break;
+
+            for (let fIdx = 0; fIdx < activeItems.length; fIdx++) {
               if (controller.signal.aborted) {
                 throw new DOMException('Cancelled', 'AbortError');
               }
-              const stepMode = preset.steps[sIdx];
+              const baseItem = activeItems[fIdx];
+              let workingItem = workingItems.get(baseItem.id) ?? baseItem;
+              const stepEngine = itemEngines.get(baseItem.id) ?? engine;
+              const stepLanguage = itemLanguages.get(baseItem.id) ?? whisperLanguage;
               const stepLangForFile =
-                stepMode === 'transcribe' && current.languageOverride
-                  ? current.languageOverride
+                stepMode === 'transcribe' && baseItem.languageOverride
+                  ? baseItem.languageOverride
                   : stepLanguage;
-              const stepRes = await runAudioJob(workingItem.file, {
-                mode: stepMode,
-                engine: stepEngine,
+              const keepAntWarm = stepMode !== 'transcribe' && fIdx < activeItems.length - 1;
+
+              setQueue((prev) =>
+                prev.map((it) =>
+                  it.id === baseItem.id
+                    ? {
+                        ...it,
+                        status: 'running',
+                        statusText: `Step ${sIdx + 1}/${totalSteps} (${WORKFLOW_STEP_LABELS[stepMode]})...`,
+                        progressPct: Math.max(4, Math.round((sIdx / totalSteps) * 100)),
+                        error: undefined,
+                      }
+                    : it,
+                ),
+              );
+
+              try {
+                const stepRes = await runAudioJob(workingItem.file, {
+                  mode: stepMode,
+                  engine: stepEngine,
+                  whisperSize,
+                  whisperLanguage: stepLangForFile,
+                  timestampGranularity,
+                  lufsPreset,
+                  uhmBias,
+                  minSpeakerShare,
+                  speakerTurns: workingItem.carriedSpeakerTurns,
+                  speakerNames: workingItem.carriedSpeakerNames,
+                  profile,
+                  signal: controller.signal,
+                  predecodedPcm16k: stepMode === 'clear' ? undefined : pcm16kMap.get(baseItem.id),
+                  onPcm16kReady:
+                    isLastStep || (stepMode !== 'clear' && stepMode !== 'uhm')
+                      ? undefined
+                      : (pcm) => {
+                          pcm16kMap.set(baseItem.id, pcm);
+                        },
+                  keepAntWarm,
+                  onProgress: ({text, percent}) => {
+                    const statusLabel = formatWorkflowStatus(
+                      stepMode,
+                      sIdx,
+                      totalSteps,
+                      fIdx,
+                      activeItems.length,
+                      baseItem.file.name,
+                      text,
+                    );
+                    setStatusText(statusLabel);
+                    const overall = computeStageWorkflowProgress(
+                      sIdx,
+                      totalSteps,
+                      fIdx,
+                      activeItems.length,
+                      percent,
+                    );
+                    setProgressPct(overall);
+                    setQueue((prev) =>
+                      prev.map((it) =>
+                        it.id === baseItem.id
+                          ? {
+                              ...it,
+                              statusText: `Step ${sIdx + 1}/${totalSteps} (${WORKFLOW_STEP_LABELS[stepMode]}) · ${text}`,
+                              progressPct: Math.round(
+                                ((sIdx + Math.max(0, percent ?? 0) / 100) / totalSteps) * 100,
+                              ),
+                            }
+                          : it,
+                      ),
+                    );
+                  },
+                });
+
+                lastResults.set(baseItem.id, stepRes);
+                const langResolved = resolveWorkflowLanguage(stepMode, stepRes, stepLanguage);
+                if (langResolved.useWhisper) {
+                  itemEngines.set(baseItem.id, 'whisper');
+                  itemLanguages.set(baseItem.id, langResolved.language);
+                  if (!isBatch) {
+                    setEngine('whisper');
+                    setWhisperLanguage(langResolved.language);
+                  }
+                }
+
+                if (!isLastStep) {
+                  workingItem = applyStepHandoff(workingItem, stepMode, stepRes);
+                  workingItems.set(baseItem.id, workingItem);
+                  setQueue((prev) =>
+                    prev.map((it) =>
+                      it.id === baseItem.id
+                        ? {
+                            ...it,
+                            file: workingItem.file,
+                            originalFile: workingItem.originalFile,
+                            chainSteps: workingItem.chainSteps,
+                            carriedSpeakerTurns: workingItem.carriedSpeakerTurns,
+                            carriedSpeakerNames: workingItem.carriedSpeakerNames,
+                            status: 'queued',
+                            statusText: `Ready for step ${sIdx + 2}/${totalSteps} (${WORKFLOW_STEP_LABELS[preset.steps[sIdx + 1]]})`,
+                            progressPct: Math.round(((sIdx + 1) / totalSteps) * 100),
+                          }
+                        : it,
+                    ),
+                  );
+                  if (!userPinnedRef.current && stepRes.outputWavBlob && !isBatch) {
+                    updateAudioPreview(workingItem.file);
+                  }
+                } else {
+                  pcm16kMap.delete(baseItem.id);
+                  completedCount++;
+                  setQueue((prev) =>
+                    prev.map((it) =>
+                      it.id === baseItem.id
+                        ? {
+                            ...it,
+                            file: workingItem.file,
+                            originalFile: workingItem.originalFile,
+                            chainSteps: workingItem.chainSteps,
+                            carriedSpeakerTurns: workingItem.carriedSpeakerTurns,
+                            carriedSpeakerNames: workingItem.carriedSpeakerNames,
+                            status: 'done',
+                            statusText: `Done (${preset.label})`,
+                            progressPct: 100,
+                            result: stepRes,
+                            error: undefined,
+                          }
+                        : it,
+                    ),
+                  );
+
+                  if (!userPinnedRef.current) {
+                    setResult(stepRes);
+                    setActiveQueueId(baseItem.id);
+                    updateAudioPreview(
+                      stepRes.outputWavBlob ?? workingItem.file,
+                      workingItem.originalFile ?? baseItem.originalFile ?? baseItem.file,
+                    );
+                  }
+                }
+
+                await refreshStorageAndHistory();
+              } catch (err) {
+                if (err instanceof DOMException && err.name === 'AbortError') {
+                  throw err;
+                }
+                failedIds.add(baseItem.id);
+                pcm16kMap.delete(baseItem.id);
+                failedCount++;
+                const message = err instanceof Error ? err.message : String(err);
+                setQueue((prev) =>
+                  prev.map((it) =>
+                    it.id === baseItem.id
+                      ? {
+                          ...it,
+                          status: 'error',
+                          statusText: 'Failed',
+                          progressPct: null,
+                          error: message,
+                        }
+                      : it,
+                  ),
+                );
+
+                if (!isBatch) {
+                  setErrorText(message);
+                  setStatusText('');
+                  setProgressPct(null);
+                  return;
+                }
+              }
+            }
+
+            if (stepMode !== 'transcribe') {
+              disposeWarmAntModel();
+            }
+          }
+        } else {
+          for (let idx = 0; idx < targets.length; idx++) {
+            const current = targets[idx];
+            if (controller.signal.aborted) {
+              throw new DOMException('Cancelled', 'AbortError');
+            }
+
+            const itemPrefix = isBatch
+              ? `[${idx + 1}/${targets.length}] ${current.file.name} · `
+              : '';
+
+            setStatusText(`${itemPrefix}Preparing...`);
+            setProgressPct(isBatch ? Math.round((idx / targets.length) * 100) : 4);
+
+            setQueue((prev) =>
+              prev.map((it) =>
+                it.id === current.id
+                  ? {
+                      ...it,
+                      status: 'running',
+                      statusText: 'Preparing...',
+                      progressPct: 4,
+                      error: undefined,
+                    }
+                  : it,
+              ),
+            );
+
+            try {
+              const itemLang =
+                mode === 'transcribe' && current.languageOverride
+                  ? current.languageOverride
+                  : whisperLanguage;
+              const res = await runAudioJob(current.file, {
+                mode,
+                engine,
                 whisperSize,
-                whisperLanguage: stepLangForFile,
+                whisperLanguage: itemLang,
                 timestampGranularity,
                 lufsPreset,
                 uhmBias,
                 minSpeakerShare,
-                speakerTurns: workingItem.carriedSpeakerTurns,
-                speakerNames: workingItem.carriedSpeakerNames,
+                speakerTurns: current.carriedSpeakerTurns,
+                speakerNames: current.carriedSpeakerNames,
                 profile,
                 signal: controller.signal,
+                keepAntWarm: mode !== 'transcribe' && idx < targets.length - 1,
                 onProgress: ({text, percent}) => {
-                  const statusLabel = formatWorkflowStatus(
-                    stepMode,
-                    sIdx,
-                    totalSteps,
-                    idx,
-                    targets.length,
-                    current.file.name,
-                    text,
-                  );
-                  setStatusText(statusLabel);
-                  const overall = computeWorkflowProgress(
-                    sIdx,
-                    totalSteps,
-                    idx,
-                    targets.length,
-                    percent,
-                  );
-                  setProgressPct(overall);
+                  setStatusText(`${itemPrefix}${text}`);
+                  if (percent !== undefined) {
+                    const overall = isBatch
+                      ? Math.round(((idx + Math.max(0, percent ?? 0) / 100) / targets.length) * 100)
+                      : percent;
+                    setProgressPct(overall);
+                  }
                   setQueue((prev) =>
                     prev.map((it) =>
                       it.id === current.id
                         ? {
                             ...it,
-                            statusText: `Step ${sIdx + 1}/${totalSteps} (${WORKFLOW_STEP_LABELS[stepMode]}) · ${text}`,
-                            progressPct: Math.round(
-                              ((sIdx + Math.max(0, percent ?? 0) / 100) / totalSteps) * 100,
-                            ),
+                            statusText: text,
+                            progressPct: percent !== undefined ? percent : it.progressPct,
                           }
                         : it,
                     ),
@@ -209,55 +420,16 @@ export function useMediaRunner({
                 },
               });
 
-              lastResult = stepRes;
-              const langResolved = resolveWorkflowLanguage(stepMode, stepRes, stepLanguage);
-              if (langResolved.useWhisper) {
-                stepEngine = 'whisper';
-                stepLanguage = langResolved.language;
-                setEngine('whisper');
-                setWhisperLanguage(langResolved.language);
-              }
-
-              if (sIdx < totalSteps - 1) {
-                workingItem = applyStepHandoff(workingItem, stepMode, stepRes);
-                setQueue((prev) =>
-                  prev.map((it) =>
-                    it.id === current.id
-                      ? {
-                          ...it,
-                          file: workingItem.file,
-                          originalFile: workingItem.originalFile,
-                          chainSteps: workingItem.chainSteps,
-                          carriedSpeakerTurns: workingItem.carriedSpeakerTurns,
-                          carriedSpeakerNames: workingItem.carriedSpeakerNames,
-                        }
-                      : it,
-                  ),
-                );
-                if (!userPinnedRef.current && stepRes.outputWavBlob) {
-                  updateAudioPreview(workingItem.file);
-                }
-              }
-
-              await refreshStorageAndHistory();
-            }
-
-            if (lastResult) {
               completedCount++;
               setQueue((prev) =>
                 prev.map((it) =>
                   it.id === current.id
                     ? {
                         ...it,
-                        file: workingItem.file,
-                        originalFile: workingItem.originalFile,
-                        chainSteps: workingItem.chainSteps,
-                        carriedSpeakerTurns: workingItem.carriedSpeakerTurns,
-                        carriedSpeakerNames: workingItem.carriedSpeakerNames,
                         status: 'done',
-                        statusText: `Done (${preset.label})`,
+                        statusText: 'Done',
                         progressPct: 100,
-                        result: lastResult!,
+                        result: res,
                         error: undefined,
                       }
                     : it,
@@ -265,154 +437,46 @@ export function useMediaRunner({
               );
 
               if (!userPinnedRef.current) {
-                setResult(lastResult);
+                setResult(res);
                 setActiveQueueId(current.id);
                 updateAudioPreview(
-                  lastResult.outputWavBlob ?? workingItem.file,
-                  workingItem.originalFile ?? current.originalFile ?? current.file,
+                  res.outputWavBlob ?? current.file,
+                  res.outputWavBlob ? current.originalFile ?? current.file : current.originalFile,
                 );
               }
-            }
-          } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') {
-              throw err;
-            }
-            failedCount++;
-            const message = err instanceof Error ? err.message : String(err);
-            setQueue((prev) =>
-              prev.map((it) =>
-                it.id === current.id
-                  ? {
-                      ...it,
-                      status: 'error',
-                      statusText: 'Failed',
-                      progressPct: null,
-                      error: message,
-                    }
-                  : it,
-              ),
-            );
 
-            if (!isBatch) {
-              setErrorText(message);
-              setStatusText('');
-              setProgressPct(null);
-              return;
-            }
-          }
-          continue;
-        }
-
-        setStatusText(`${itemPrefix}Preparing...`);
-        setProgressPct(isBatch ? Math.round((idx / targets.length) * 100) : 4);
-
-        setQueue((prev) =>
-          prev.map((it) =>
-            it.id === current.id
-              ? {
-                  ...it,
-                  status: 'running',
-                  statusText: 'Preparing...',
-                  progressPct: 4,
-                  error: undefined,
-                }
-              : it,
-          ),
-        );
-
-        try {
-          const itemLang =
-            mode === 'transcribe' && current.languageOverride
-              ? current.languageOverride
-              : whisperLanguage;
-          const res = await runAudioJob(current.file, {
-            mode,
-            engine,
-            whisperSize,
-            whisperLanguage: itemLang,
-            timestampGranularity,
-            lufsPreset,
-            uhmBias,
-            minSpeakerShare,
-            speakerTurns: current.carriedSpeakerTurns,
-            speakerNames: current.carriedSpeakerNames,
-            profile,
-            signal: controller.signal,
-            onProgress: ({text, percent}) => {
-              setStatusText(`${itemPrefix}${text}`);
-              if (percent !== undefined) {
-                const overall = isBatch
-                  ? Math.round(((idx + Math.max(0, percent ?? 0) / 100) / targets.length) * 100)
-                  : percent;
-                setProgressPct(overall);
+              await refreshStorageAndHistory();
+            } catch (err) {
+              if (err instanceof DOMException && err.name === 'AbortError') {
+                throw err;
               }
+              failedCount++;
+              const message = err instanceof Error ? err.message : String(err);
               setQueue((prev) =>
                 prev.map((it) =>
                   it.id === current.id
                     ? {
                         ...it,
-                        statusText: text,
-                        progressPct: percent !== undefined ? percent : it.progressPct,
+                        status: 'error',
+                        statusText: 'Failed',
+                        progressPct: null,
+                        error: message,
                       }
                     : it,
                 ),
               );
-            },
-          });
 
-          completedCount++;
-          setQueue((prev) =>
-            prev.map((it) =>
-              it.id === current.id
-                ? {
-                    ...it,
-                    status: 'done',
-                    statusText: 'Done',
-                    progressPct: 100,
-                    result: res,
-                    error: undefined,
-                  }
-                : it,
-            ),
-          );
-
-          if (!userPinnedRef.current) {
-            setResult(res);
-            setActiveQueueId(current.id);
-            updateAudioPreview(
-              res.outputWavBlob ?? current.file,
-              res.outputWavBlob ? current.originalFile ?? current.file : current.originalFile,
-            );
-          }
-
-          await refreshStorageAndHistory();
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') {
-            throw err;
-          }
-          failedCount++;
-          const message = err instanceof Error ? err.message : String(err);
-          setQueue((prev) =>
-            prev.map((it) =>
-              it.id === current.id
-                ? {
-                    ...it,
-                    status: 'error',
-                    statusText: 'Failed',
-                    progressPct: null,
-                    error: message,
-                  }
-                : it,
-            ),
-          );
-
-          if (!isBatch) {
-            setErrorText(message);
-            setStatusText('');
-            setProgressPct(null);
-            return;
+              if (!isBatch) {
+                setErrorText(message);
+                setStatusText('');
+                setProgressPct(null);
+                return;
+              }
+            }
           }
         }
+      } finally {
+        pcm16kMap.clear();
       }
 
       if (isBatch) {

@@ -120,6 +120,21 @@ export function computeWorkflowProgress(
   return Math.max(1, Math.min(100, Math.round(overall * 100)));
 }
 
+export function computeStageWorkflowProgress(
+  stepIndex: number,
+  totalSteps: number,
+  fileIndex: number,
+  totalFiles: number,
+  stepPercent?: number | null,
+): number {
+  const safeSteps = Math.max(1, totalSteps);
+  const safeFiles = Math.max(1, totalFiles);
+  const localPct = Math.max(0, Math.min(100, stepPercent ?? 0)) / 100;
+  const stageProgress = (fileIndex + localPct) / safeFiles;
+  const overall = (stepIndex + stageProgress) / safeSteps;
+  return Math.max(1, Math.min(100, Math.round(overall * 100)));
+}
+
 export function formatWorkflowStatus(
   stepMode: AppMode,
   stepIndex: number,

@@ -4,6 +4,7 @@ import type {BatchQueueItem, PipelineResult} from '../types';
 import {
   WORKFLOW_PRESETS,
   applyStepHandoff,
+  computeStageWorkflowProgress,
   computeWorkflowProgress,
   formatWorkflowStatus,
   formatWorkflowSteps,
@@ -99,4 +100,10 @@ test('computeWorkflowProgress and formatWorkflowStatus scale across steps and fi
     formatWorkflowStatus('who', 1, 3, 1, 2, 'b.mp4', 'Diarizing...'),
     'Step 2/3 (Who) · [2/2] b.mp4 · Diarizing...',
   );
+
+  // Stage-first progress rises monotonically across files inside each stage
+  assert.equal(computeStageWorkflowProgress(0, 4, 0, 2, 0), 1);
+  assert.equal(computeStageWorkflowProgress(0, 4, 0, 2, 100), 13);
+  assert.equal(computeStageWorkflowProgress(0, 4, 1, 2, 100), 25);
+  assert.equal(computeStageWorkflowProgress(3, 4, 1, 2, 100), 100);
 });

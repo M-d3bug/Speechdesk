@@ -13,7 +13,7 @@ if (env.backends?.onnx?.wasm) {
   env.backends.onnx.wasm.simd = true;
   env.backends.onnx.wasm.proxy = false;
   env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
-    ? Math.min(8, navigator.hardwareConcurrency || 4)
+    ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1))
     : 1;
   env.backends.onnx.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
 }
