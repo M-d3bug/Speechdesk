@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import {ANT_FETCH_SECONDS, ANT_STALL_SECONDS, loadAntWithRetry} from '../utils/antLoad';
 import {packSpeechWindows, remapFillersToPackedSegments} from '../utils/audioMath';
+import type {JobStatus} from '../utils/progress';
 
 export type AntMode = 'clear' | 'ear' | 'uhm' | 'who' | 'voz';
 
@@ -78,7 +79,7 @@ export type AntWorkerResult =
     };
 
 export type AntWorkerResponse =
-  | {type: 'status'; text: string; percent: number | null}
+  | ({type: 'status'} & JobStatus)
   | {type: 'done'; result: AntWorkerResult}
   | {type: 'disposed'}
   | {type: 'error'; message: string};
@@ -109,8 +110,8 @@ function post(msg: AntWorkerResponse, transfer: Transferable[] = []) {
   (self as unknown as Worker).postMessage(msg, transfer);
 }
 
-function postStatus(text: string, percent: number | null = null) {
-  post({type: 'status', text, percent});
+function postStatus(text: string, phase: JobStatus['phase'], fraction?: number) {
+  post({type: 'status', text, phase, fraction});
 }
 
 function disposeActive(): boolean {
@@ -135,7 +136,7 @@ function makeLoadOpts(params: AntLoadParams, label: string) {
     fetchSeconds: ANT_FETCH_SECONDS,
     onProgress: (fraction: number) => {
       if (fraction < 1) {
-        postStatus(`Downloading ${label} (${Math.round(fraction * 100)}%)`, Math.round(fraction * 70));
+        postStatus(`Loading ${label}`, 'load', fraction);
       }
     },
   };
@@ -161,7 +162,7 @@ async function getOrLoadModel<T extends DisposableAnt>(
   const loadStart = performance.now();
   const model = await loadAntWithRetry(LABELS[mode], loader, {
     onRetry: (statusText) => {
-      postStatus(statusText, 15);
+      postStatus(statusText, 'prepare');
     },
   });
   const loadMs = performance.now() - loadStart;
@@ -201,7 +202,7 @@ self.onmessage = async (e: MessageEvent<AntWorkerRequest>) => {
       const {model: clear, loadMs} = await getOrLoadModel('clear', params, () =>
         Clear.load(makeLoadOpts(params, 'Clear')),
       );
-      postStatus('Enhancing speech', 75);
+      postStatus('', 'run');
       const inferStart = performance.now();
       const enhanced = await clear.enhance(samples, sampleRate, {
         targetLUFS: e.data.lufsPreset ?? 'spotify',
@@ -230,7 +231,7 @@ self.onmessage = async (e: MessageEvent<AntWorkerRequest>) => {
       const {model: ear, loadMs} = await getOrLoadModel('ear', params, () =>
         Ear.load(makeLoadOpts(params, 'Ear')),
       );
-      postStatus('Detecting spoken language (Ear)...', 75);
+      postStatus('', 'run');
       const inferStart = performance.now();
       const id = await ear.identify(samples, sampleRate);
       const inferMs = performance.now() - inferStart;
@@ -255,7 +256,7 @@ self.onmessage = async (e: MessageEvent<AntWorkerRequest>) => {
       const {model: uhm, loadMs} = await getOrLoadModel('uhm', params, () =>
         Uhm.load(makeLoadOpts(params, 'Uhm')),
       );
-      postStatus('Scanning for filler words (Uhm)...', 75);
+      postStatus('', 'run');
       const inferStart = performance.now();
       const bias: UhmBias = e.data.uhmBias ?? 'balanced';
       // Skip long silent pauses/intros/outros losslessly since fillers only occur in active vocal audio.
@@ -306,7 +307,7 @@ self.onmessage = async (e: MessageEvent<AntWorkerRequest>) => {
       const {model: who, loadMs} = await getOrLoadModel('who', params, () =>
         Who.load(makeLoadOpts(params, 'Who')),
       );
-      postStatus('Labeling speakers (Who)...', 75);
+      postStatus('', 'run');
       const inferStart = performance.now();
       const diarized = await who.diarize(samples, {sampleRate});
       const inferMs = performance.now() - inferStart;
@@ -338,14 +339,10 @@ self.onmessage = async (e: MessageEvent<AntWorkerRequest>) => {
       }),
     );
     const isGpu = Boolean(voz.info?.gpu);
-    const backendLabel = isGpu ? 'WebGPU' : 'CPU';
-    postStatus(`Transcribing (Voz · ${backendLabel})...`, 72);
+    postStatus('', 'run');
     const out = await voz.transcribe(samples, {
       sampleRate,
-      onProgress: (fraction) => {
-        const pct = Math.min(99, Math.round(72 + fraction * 27));
-        postStatus(`Transcribing (Voz · ${backendLabel}) ${Math.round(fraction * 100)}%`, pct);
-      },
+      onProgress: (fraction) => postStatus('', 'run', fraction),
     });
     const info = voz.info as {build?: string; gpuMode?: string; gpu?: boolean} | undefined;
     post({

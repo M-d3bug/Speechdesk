@@ -219,6 +219,9 @@ export interface SpeechChunk {
   startSec: number;
 }
 
+/** Nothing under this is audible, however quiet the recording. */
+const MIN_SILENCE_RMS = 0.0001;
+
 /**
  * Split mono PCM into speech-bearing chunks up to maxChunkSec:
  * - skips leading/trailing silence and silent regions >= minSilenceSec
@@ -260,6 +263,10 @@ export function splitSpeechChunks(
     rmsValues[f] = count > 0 ? Math.sqrt(sumSq / count) : 0;
   }
 
+  // In a quiet recording even the speech can be under the usual limit, so the limit follows its loudest parts.
+  const loud = Float32Array.from(rmsValues).sort()[Math.floor((totalFrames - 1) * 0.95)];
+  const threshold = Math.max(MIN_SILENCE_RMS, Math.min(silenceRms, loud * 0.05));
+
   // Merge active speech regions bridged by gaps shorter than minSilenceSec
   const minSilenceFrames = Math.max(2, Math.round((minSilenceSec * 1000) / frameMs));
   const padFrames = Math.max(0, Math.round((padSec * 1000) / frameMs));
@@ -270,7 +277,7 @@ export function splitSpeechChunks(
   let silenceRun = 0;
 
   for (let f = 0; f < totalFrames; f++) {
-    const active = rmsValues[f] >= silenceRms;
+    const active = rmsValues[f] >= threshold;
     if (active) {
       if (!inSpeech) {
         inSpeech = true;

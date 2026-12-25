@@ -1,6 +1,8 @@
 import {env, pipeline} from '@huggingface/transformers';
 import type {ComputeBackend, TimestampGranularity, WordSpan} from '../types';
 import {packSpeechWindows, remapPackedTime, splitSegmentToWords} from '../utils/audioMath';
+import type {JobStatus} from '../utils/progress';
+import {resumableFetch} from '../utils/resumableFetch';
 import {
   normalizeWhisperLanguage,
   resolveWhisperFallbackDtype,
@@ -9,6 +11,7 @@ import {
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
+env.fetch = (url: string | URL, init?: RequestInit) => resumableFetch(url, init);
 if (env.backends?.onnx?.wasm) {
   env.backends.onnx.wasm.simd = true;
   env.backends.onnx.wasm.proxy = false;
@@ -86,17 +89,11 @@ let cachedTranscriberKey = '';
 let cachedDevice: ComputeBackend = 'wasm';
 let webgpuFailedForModel = new Set<string>();
 
-function postStatus(text: string, percent: number | null = null) {
-  (self as unknown as Worker).postMessage({type: 'status', text, percent});
+function postStatus(text: string, phase: JobStatus['phase'], fraction?: number) {
+  (self as unknown as Worker).postMessage({type: 'status', text, phase, fraction});
 }
 
-function shortModelFile(file?: string): string {
-  if (!file) return 'model';
-  const clean = file.split('/').pop() || file;
-  if (clean.includes('encoder')) return 'encoder';
-  if (clean.includes('decoder')) return 'decoder';
-  return clean;
-}
+const CPU_NOTICE = 'Your graphics chip cannot run this model, so this will be slower';
 
 function detectLanguageFromEncoder(
   model: InternalWhisperModel,
@@ -157,15 +154,11 @@ async function createTranscriber(
     device,
     dtype,
     progress_callback: (p) => {
-      if ('progress' in p && typeof p.progress === 'number') {
-        const now = Date.now();
-        const pct = Math.round(p.progress);
-        if (pct >= 100 || now - lastReport >= 140) {
-          lastReport = now;
-          const fileName = 'file' in p && typeof p.file === 'string' ? shortModelFile(p.file) : 'model';
-          postStatus(`Downloading Whisper ${fileName} (${pct}%)...`, Math.min(70, Math.round(pct * 0.7)));
-        }
-      }
+      if (p.status !== 'progress_total') return;
+      const now = Date.now();
+      if (now - lastReport < 140) return;
+      lastReport = now;
+      postStatus('Loading Whisper', 'load', p.progress / 100);
     },
   });
 }
@@ -305,7 +298,7 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
 
     if (!cachedTranscriber || cachedTranscriberKey !== requestedKey) {
       await disposeCachedTranscriber();
-      postStatus(`Loading ${shortName}...`, 8);
+      postStatus('Loading Whisper', 'load', 0);
 
       let activeDevice: ComputeBackend = effectiveDevice;
       let activeDtype: WhisperDtypeConfig = effectiveDtype;
@@ -316,7 +309,7 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
           webgpuFailedForModel.add(model);
           activeDevice = 'wasm';
           activeDtype = fallbackDtype;
-          postStatus(`WebGPU unavailable, loading ${shortName} on CPU WASM...`, 15);
+          postStatus(CPU_NOTICE, 'prepare');
           try {
             cachedTranscriber = await createTranscriber(model, activeDevice, activeDtype);
           } catch (fallbackErr) {
@@ -340,7 +333,6 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
       cachedTranscriberKey = `${model}::${activeDevice}::${JSON.stringify(activeDtype)}`;
     }
 
-    const backendLabel = cachedDevice === 'webgpu' ? 'WebGPU' : 'CPU WASM';
     let cleanLang = normalizeWhisperLanguage(language);
     const wantsAutoDetect = !cleanLang;
 
@@ -353,14 +345,9 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
     for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
       const win = windows[chunkIdx];
       const slice = win.samples;
+      const fraction = chunkIdx / totalChunks;
+      postStatus(totalChunks > 1 ? `Part ${chunkIdx + 1} of ${totalChunks}` : '', 'run', fraction);
       if (slice.length < 1600) continue;
-
-      const pct = Math.min(98, Math.round(74 + (chunkIdx / Math.max(1, totalChunks)) * 24));
-      const langTag = cleanLang ? ` · ${cleanLang.toUpperCase()}` : wantsAutoDetect ? ' · AUTO' : '';
-      postStatus(
-        `Transcribing (${backendLabel}${langTag}) chunk ${chunkIdx + 1}/${totalChunks}...`,
-        pct,
-      );
 
       let out: WhisperOut;
       try {
@@ -372,10 +359,6 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
           wantsAutoDetect && !cleanLang,
           (detected) => {
             cleanLang = detected;
-            postStatus(
-              `Transcribing (${backendLabel} · ${detected.toUpperCase()}) chunk ${chunkIdx + 1}/${totalChunks}...`,
-              pct,
-            );
           },
         );
       } catch (err) {
@@ -383,7 +366,7 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
           webgpuFailedForModel.add(model);
           await disposeCachedTranscriber();
           cachedDevice = 'wasm';
-          postStatus(`Retrying chunk ${chunkIdx + 1}/${totalChunks} on CPU WASM...`, pct);
+          postStatus(CPU_NOTICE, 'run', fraction);
           cachedTranscriber = await createTranscriber(model, 'wasm', fallbackDtype);
           cachedTranscriberKey = `${model}::wasm::${JSON.stringify(fallbackDtype)}`;
           out = await runSingleEncoderChunk(
@@ -426,7 +409,6 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
     }
 
     const processingMs = Math.round(performance.now() - inferStartMs);
-    postStatus(`Completed (${cachedDevice === 'webgpu' ? 'WebGPU' : 'CPU WASM'})`, 100);
     (self as unknown as Worker).postMessage({
       type: 'done',
       words: allWords,

@@ -1,6 +1,7 @@
 import * as ort from 'onnxruntime-web/webgpu';
 import {fetchWithModelCache} from '../services/cache';
 import type {ComputeBackend, WordSpan} from '../types';
+import type {JobStatus} from '../utils/progress';
 import {packSpeechWindows} from '../utils/audioMath';
 import {
   PHONON_BLANK_ID,
@@ -22,6 +23,8 @@ type PhononMsg =
       samples: Float32Array;
       useWebGPU: boolean;
       threads: number;
+      /** Length of the pieces the recording is cut into, in seconds. */
+      maxWindowSec: number;
     };
 
 let cachedVocab: string[] | null = null;
@@ -34,9 +37,14 @@ let webgpuEncoderFailed = false;
 let cachedMelFilterbank: ReturnType<typeof createSlaneyMelFilterbank> | null = null;
 let cachedHann400: Float32Array | null = null;
 
-function postStatus(text: string, percent: number | null = null) {
-  (self as unknown as Worker).postMessage({type: 'status', text, percent});
+function postStatus(text: string, phase: JobStatus['phase'], fraction?: number) {
+  (self as unknown as Worker).postMessage({type: 'status', text, phase, fraction});
 }
+
+const toMB = (bytes: number) => Math.round(bytes / (1024 * 1024));
+/** The decoder is this part of the whole download. */
+const DECODER_SHARE = 0.05;
+const CPU_NOTICE = 'Your graphics chip cannot run Phonon, so this will be slower';
 
 async function createEncoderSession(
   encBuf: ArrayBuffer,
@@ -86,7 +94,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     return;
   }
 
-  const {samples, useWebGPU, threads} = e.data;
+  const {samples, useWebGPU, threads, maxWindowSec} = e.data;
 
   try {
     ort.env.wasm.simd = true;
@@ -100,28 +108,23 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     const getEncoderBuf = async (): Promise<ArrayBuffer> => {
       if (cachedEncBuf) return cachedEncBuf;
       cachedEncBuf = await fetchWithModelCache(`${BASE}/encoder.exact2x2.onnx`, (loaded, total) => {
-        if (total > 0) {
-          const ratio = loaded / total;
-          const pct = Math.min(75, Math.round(20 + ratio * 55));
-          const mb = (loaded / (1024 * 1024)).toFixed(0);
-          const totalMb = (total / (1024 * 1024)).toFixed(0);
-          postStatus(`Downloading Phonon-2.5 encoder (${mb}/${totalMb} MB)...`, pct);
-        } else {
-          const mb = (loaded / (1024 * 1024)).toFixed(0);
-          postStatus(`Downloading Phonon-2.5 encoder (${mb} MB)...`, 40);
-        }
+        const ratio = total > 0 ? loaded / total : 0.5;
+        postStatus(
+          `Loading Phonon, ${toMB(loaded)}${total > 0 ? ` of ${toMB(total)}` : ''} MB`,
+          'load',
+          DECODER_SHARE + (1 - DECODER_SHARE) * ratio,
+        );
       });
       return cachedEncBuf;
     };
 
     if (!cachedVocab || !cachedDecoderSession) {
-      postStatus('Loading Phonon-2.5 vocabulary & decoder...', 5);
+      postStatus('Loading Phonon', 'load', 0);
       const [vocabBuf, decBuf] = await Promise.all([
         fetchWithModelCache(`${BASE}/vocab.txt`),
         fetchWithModelCache(`${BASE}/decoder_joint.int8.onnx`, (loaded, total) => {
           if (total > 0) {
-            const pct = Math.min(18, Math.round((loaded / total) * 15) + 3);
-            postStatus(`Downloading Phonon-2.5 decoder (${Math.round((loaded / total) * 100)}%)...`, pct);
+            postStatus('Loading Phonon', 'load', DECODER_SHARE * (loaded / total));
           }
         }),
       ]);
@@ -173,7 +176,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
 
       const encBuf = await getEncoderBuf();
       if (cachedProvider === 'webgpu') {
-        postStatus('Compiling Phonon-2.5 on WebGPU...', 78);
+        postStatus('Getting Phonon ready', 'prepare');
         try {
           cachedEncoderSession = await createEncoderSession(encBuf, 'webgpu', 'NCHW');
         } catch {
@@ -183,12 +186,12 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
           } catch {
             webgpuEncoderFailed = true;
             cachedProvider = 'wasm';
-            postStatus('WebGPU unavailable, loading Phonon-2.5 on CPU WASM...', 80);
+            postStatus(CPU_NOTICE, 'prepare');
             cachedEncoderSession = await createEncoderSession(encBuf, 'wasm');
           }
         }
       } else {
-        postStatus('Initializing Phonon-2.5 on CPU WASM...', 78);
+        postStatus('Getting Phonon ready', 'prepare');
         cachedEncoderSession = await createEncoderSession(encBuf, 'wasm');
       }
       // Drop the raw ONNX buffer once compiled to avoid holding ~2× RAM during inference.
@@ -204,23 +207,23 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     const melFilterbank = cachedMelFilterbank;
     const hann400 = cachedHann400;
 
-    // Shorter 16s windows reduce quadratic FastConformer self-attention cost on CPU and integrated GPUs.
-    const windows = packSpeechWindows(samples, 16000, {maxWindowSec: 16, bridgeSec: 0.2});
+    // Short windows reduce quadratic FastConformer self-attention cost on CPU and integrated GPUs.
+    const windows = packSpeechWindows(samples, 16000, {maxWindowSec, bridgeSec: 0.2});
     const totalChunks = windows.length;
+    const totalSamples = windows.reduce((sum, w) => sum + w.samples.length, 0);
+    let doneSamples = 0;
     const words: WordSpan[] = [];
     const inferStartMs = performance.now();
 
     for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
       const win = windows[chunkIdx];
       const slice = win.samples;
-      if (slice.length < 1600) continue;
-
-      const pct = Math.min(98, Math.round(80 + (chunkIdx / Math.max(1, totalChunks)) * 18));
-      const backendLabel = cachedProvider === 'webgpu' ? 'WebGPU' : 'CPU WASM';
       postStatus(
-        `Phonon-2.5 (${backendLabel}) chunk ${chunkIdx + 1}/${totalChunks}...`,
-        pct,
+        totalChunks > 1 ? `Part ${chunkIdx + 1} of ${totalChunks}` : '',
+        'run',
+        doneSamples / totalSamples,
       );
+      if (slice.length < 1600) continue;
 
       const {features, frames} = computeMel128(slice, hann400, melFilterbank);
       if (frames < 8) continue;
@@ -229,7 +232,13 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
         const encInName = session.inputNames[0];
         const inTensor = new ort.Tensor('float32', features, [1, frames, 128]);
         try {
-          return await session.run({[encInName]: inTensor});
+          const out = await session.run({[encInName]: inTensor});
+          // Some phone graphics chips return NaN, which would decode to an empty transcript without any error.
+          const data = out[session.outputNames[0]].data as Float32Array;
+          if (cachedProvider === 'webgpu' && !data.every(Number.isFinite)) {
+            throw new Error('WebGPU returned invalid numbers.');
+          }
+          return out;
         } finally {
           inTensor.dispose();
         }
@@ -251,7 +260,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
             await resetEncoderSession();
             webgpuEncoderFailed = true;
             cachedProvider = 'wasm';
-            postStatus('WebGPU kernel incompatible; falling back to CPU WASM...', pct);
+            postStatus(CPU_NOTICE, 'run', doneSamples / totalSamples);
             const fallbackBuf = await getEncoderBuf();
             cachedEncoderSession = await createEncoderSession(fallbackBuf, 'wasm');
             cachedEncBuf = null;
@@ -261,7 +270,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
           await resetEncoderSession();
           webgpuEncoderFailed = true;
           cachedProvider = 'wasm';
-          postStatus('WebGPU kernel incompatible; falling back to CPU WASM...', pct);
+          postStatus(CPU_NOTICE, 'run', doneSamples / totalSamples);
           const fallbackBuf = await getEncoderBuf();
           cachedEncoderSession = await createEncoderSession(fallbackBuf, 'wasm');
           cachedEncBuf = null;
@@ -285,13 +294,10 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
       );
       words.push(...remapWordsToPackedSegments(localWords, win.segments));
       encoded.dispose();
+      doneSamples += slice.length;
     }
 
     const processingMs = Math.round(performance.now() - inferStartMs);
-    postStatus(
-      `Phonon-2.5 complete (${cachedProvider === 'webgpu' ? 'WebGPU' : 'CPU WASM'})`,
-      100,
-    );
     (self as unknown as Worker).postMessage({
       type: 'done',
       words,

@@ -1,6 +1,7 @@
 import {del, get, set} from 'idb-keyval';
 import type {CachedModelEntry, PipelineResult} from '../types';
 import {groupCachedItems, type RawCacheItem} from '../utils/cacheInfo';
+import {resumableFetch} from '../utils/resumableFetch';
 
 const HISTORY_KEY = 'lms_history_v1';
 const MODEL_CACHE_NAME = 'lms-models-v1';
@@ -36,48 +37,30 @@ export async function fetchWithModelCache(
     return buf;
   }
 
-  const res = await fetch(url, {signal});
-  if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
+  const res = await resumableFetch(url, {signal});
+  if (!res.ok || !res.body) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
 
+  // Goes straight to storage while it downloads. Holding a large model in memory several times can crash a phone.
   const total = Number(res.headers.get('content-length') || 0);
-  if (!res.body || !onProgress) {
-    const buf = await res.clone().arrayBuffer();
-    await cache.put(url, new Response(buf, {headers: res.headers}));
-    return buf;
-  }
-
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
   let loaded = 0;
   let lastReport = 0;
-
-  while (true) {
-    const {done, value} = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.byteLength;
-    const now = Date.now();
-    if (now - lastReport >= 120) {
-      lastReport = now;
-      onProgress(loaded, total);
-    }
-  }
-  onProgress(loaded, total || loaded);
-
-  const full = new Uint8Array(loaded);
-  let offset = 0;
-  for (const c of chunks) {
-    full.set(c, offset);
-    offset += c.byteLength;
-  }
-
-  await cache.put(
-    url,
-    new Response(full.buffer, {
-      headers: {'Content-Type': res.headers.get('Content-Type') || 'application/octet-stream'},
+  const counted = res.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        loaded += chunk.byteLength;
+        const now = Date.now();
+        if (now - lastReport >= 120) {
+          lastReport = now;
+          onProgress?.(loaded, total);
+        }
+      },
     }),
   );
-  return full.buffer;
+  await cache.put(url, new Response(counted, {headers: res.headers}));
+  const saved = await cache.match(url);
+  if (!saved) throw new Error('This browser could not save the model. Free some storage and try again.');
+  return saved.arrayBuffer();
 }
 
 export async function loadHistory(): Promise<PipelineResult[]> {

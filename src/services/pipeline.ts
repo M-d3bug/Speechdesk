@@ -13,6 +13,7 @@ import type {
   WordSpan,
 } from '../types';
 import {cutFillersFromPCM, downsampleTo16k, encodeWavBlob} from '../utils/audioMath';
+import {type JobStatus, createProgressMeter} from '../utils/progress';
 import {
   attachSpeakersToWords,
   buildFileCacheKey,
@@ -29,6 +30,7 @@ import type {
 } from '../workers/ant.worker';
 import {decodeMediaToMono} from './audioDecoder';
 import {requestPersistentStorage, saveResultToHistory} from './cache';
+import {isMobileDevice} from './device';
 
 export interface PredecodedPcm16k {
   samples: Float32Array;
@@ -187,7 +189,7 @@ async function runAntWorker<T extends AntMode>(
     uhmBias?: UhmBias;
     minSpeakerShare?: number;
   },
-  onProgress: (u: ProgressUpdate) => void,
+  onProgress: (status: JobStatus) => void,
   signal?: AbortSignal,
   transferSamples = true,
 ): Promise<Extract<AntWorkerResult, {mode: T}>> {
@@ -230,7 +232,7 @@ async function runAntWorker<T extends AntMode>(
     worker.onmessage = (e: MessageEvent<AntWorkerResponse>) => {
       const msg = e.data;
       if (msg.type === 'status') {
-        onProgress({text: msg.text, percent: msg.percent});
+        onProgress(msg);
       } else if (msg.type === 'done') {
         cleanup();
         resolve(msg.result as Extract<AntWorkerResult, {mode: T}>);
@@ -269,8 +271,90 @@ async function runAntWorker<T extends AntMode>(
   });
 }
 
+const SPEED_KEY = 'speechdesk_speed_v1';
+const TICK_MS = 500;
+/** Phonon reports every few seconds of audio, so this long without a word means that it hangs. */
+const PHONON_STALL_TICKS = (5 * 60 * 1000) / TICK_MS;
+
+function loadSpeeds(): Record<string, number> {
+  try {
+    return JSON.parse(localStorage.getItem(SPEED_KEY) ?? '{}') ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Runs one job, with progress that keeps moving and is based on how fast this device was the last time. */
 export async function runAudioJob(file: File | null, opts: RunOptions): Promise<PipelineResult> {
-  const {mode, profile, onProgress, signal, keepAntWarm = false} = opts;
+  const meter = createProgressMeter(performance.now());
+  const speedKey =
+    opts.mode !== 'transcribe'
+      ? opts.mode
+      : opts.engine === 'whisper'
+        ? `whisper-${opts.whisperSize}`
+        : opts.engine;
+  const isPhonon = speedKey === 'phonon';
+  const speeds = loadSpeeds();
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (opts.signal?.aborted) abort();
+  opts.signal?.addEventListener('abort', abort, {once: true});
+
+  let text = '';
+  let shown = -1;
+  let silentTicks = 0;
+  let stalled = false;
+  const show = (percent: number, nextText = text) => {
+    if (percent === shown && nextText === text) return;
+    shown = percent;
+    text = nextText;
+    opts.onProgress({text, percent});
+  };
+  const timer = window.setInterval(() => {
+    show(meter.percentAt(performance.now()));
+    if (isPhonon && ++silentTicks >= PHONON_STALL_TICKS) {
+      stalled = true;
+      abort();
+    }
+  }, TICK_MS);
+
+  try {
+    const result = await runJob(
+      file,
+      {...opts, signal: controller.signal},
+      (status) => {
+        silentTicks = 0;
+        show(meter.report(status, performance.now()), status.text);
+      },
+      // Seconds of work for each second of audio
+      (durationSec) => meter.expectRunMs(1000 + durationSec * 1000 * (speeds[speedKey] ?? (isPhonon ? 2 : 0.5))),
+    );
+    const runMs = meter.runMs(performance.now());
+    if (runMs !== null && result.durationSec > 0) {
+      const speed = Math.max(0, runMs - 1000) / 1000 / result.durationSec;
+      try {
+        localStorage.setItem(SPEED_KEY, JSON.stringify({...speeds, [speedKey]: Number(speed.toFixed(3))}));
+      } catch {
+        // Ignore storage failures
+      }
+    }
+    return result;
+  } catch (err) {
+    if (stalled) throw new Error('Phonon stopped responding on this device. Try Voz or Whisper instead.');
+    throw err;
+  } finally {
+    window.clearInterval(timer);
+    opts.signal?.removeEventListener('abort', abort);
+  }
+}
+
+async function runJob(
+  file: File | null,
+  opts: RunOptions,
+  onProgress: (status: JobStatus) => void,
+  onDuration: (durationSec: number) => void,
+): Promise<PipelineResult> {
+  const {mode, profile, signal, keepAntWarm = false} = opts;
   checkAborted(signal);
   await requestPersistentStorage();
 
@@ -283,8 +367,9 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
 
   // Standalone Clear mode (48 kHz studio speech enhancement)
   if (mode === 'clear') {
-    onProgress({text: 'Decoding audio to 48 kHz...', percent: 10});
+    onProgress({text: 'Reading the recording', phase: 'prepare'});
     const {samples, durationSec} = await decodeMediaToMono(file, 48000);
+    onDuration(durationSec);
     checkAborted(signal);
     let succeeded = false;
     try {
@@ -341,11 +426,12 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     pcm16k = opts.predecodedPcm16k.samples;
     durationSec = opts.predecodedPcm16k.durationSec;
   } else {
-    onProgress({text: 'Decoding audio to 16 kHz mono...', percent: 8});
+    onProgress({text: 'Reading the recording', phase: 'prepare'});
     const dec = await decodeMediaToMono(file, 16000);
     pcm16k = dec.samples;
     durationSec = dec.durationSec;
   }
+  onDuration(durationSec);
   checkAborted(signal);
 
   // Standalone Ear
@@ -609,7 +695,7 @@ function runPhononWorker(
   samples: Float32Array,
   useWebGPU: boolean,
   threads: number,
-  onProgress: (u: ProgressUpdate) => void,
+  onProgress: (status: JobStatus) => void,
   signal?: AbortSignal,
 ): Promise<{words: WordSpan[]; backend: ComputeBackend; processingMs?: number}> {
   return new Promise((resolve, reject) => {
@@ -645,7 +731,7 @@ function runPhononWorker(
 
     worker.onmessage = (e) => {
       if (e.data.type === 'status') {
-        onProgress({text: e.data.text, percent: e.data.percent ?? null});
+        onProgress(e.data);
       } else if (e.data.type === 'done') {
         cleanup();
         resolve({
@@ -667,7 +753,9 @@ function runPhononWorker(
       reject(new Error(err.message || 'Phonon worker failed.'));
     };
     const transferable = toTransferableSamples(samples);
-    worker.postMessage({samples: transferable, useWebGPU, threads}, [transferable.buffer]);
+    // Shorter pieces on phones: less memory at once, and the screen gets its turn on the graphics chip.
+    const maxWindowSec = isMobileDevice() ? 8 : 16;
+    worker.postMessage({samples: transferable, useWebGPU, threads, maxWindowSec}, [transferable.buffer]);
   });
 }
 
@@ -681,7 +769,7 @@ function runWhisperWorker(
     threads: number;
     timestampGranularity: TimestampGranularity;
   },
-  onProgress: (u: ProgressUpdate) => void,
+  onProgress: (status: JobStatus) => void,
   signal?: AbortSignal,
 ): Promise<{words: WordSpan[]; language: string | null; backend: ComputeBackend; processingMs?: number}> {
   return new Promise((resolve, reject) => {
@@ -717,7 +805,7 @@ function runWhisperWorker(
 
     worker.onmessage = (e) => {
       if (e.data.type === 'status') {
-        onProgress({text: e.data.text, percent: e.data.percent ?? null});
+        onProgress(e.data);
       } else if (e.data.type === 'done') {
         cleanup();
         resolve({

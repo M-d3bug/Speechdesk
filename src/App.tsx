@@ -1,3 +1,4 @@
+import {X} from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {HistoryScreen} from './components/HistoryScreen';
@@ -162,6 +163,8 @@ export default function App() {
 
   const [queue, setQueue] = useState<BatchQueueItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  /** The strip was closed. The recordings stay until new ones are added. */
+  const [stripClosed, setStripClosed] = useState(false);
 
   // Options for the next transcripts. They start from the saved settings.
   const [engine, setEngine] = useState<EngineChoice>('voz');
@@ -203,6 +206,8 @@ export default function App() {
   const openWhenDoneRef = useRef<string | null>(null);
   const uhmEditRef = useRef(0);
   const resultIdRef = useRef<string | undefined>(undefined);
+  // Every result opened so far, with the recording as it was then, so Back can show it again.
+  const openedRef = useRef(new Map<string, {result: PipelineResult; source?: BatchQueueItem}>());
   resultIdRef.current = result?.id;
 
   // Screens are browser history entries, so the phone's own Back button steps through them instead of closing the app.
@@ -212,18 +217,39 @@ export default function App() {
     mediaRef.current?.pause();
   };
 
-  const navigate = (next: Screen, replace = false) => {
-    if (next === screenRef.current) return;
-    if (replace) window.history.replaceState({screen: next}, '');
-    else window.history.pushState({screen: next}, '');
+  const navigate = (next: Screen, replace = false, resultId?: string) => {
+    const sameScreen = next === screenRef.current;
+    if (sameScreen && !resultId) return;
+    if (replace || sameScreen) window.history.replaceState({screen: next, resultId}, '');
+    else window.history.pushState({screen: next, resultId}, '');
     showScreen(next);
   };
+
+  /** Back or Forward to a result: show that one, not whatever was opened last. */
+  const restoreResult = (resultId: string) => {
+    const opened = openedRef.current.get(resultId);
+    const res = opened?.result ?? history.find((it) => it.id === resultId);
+    if (!res) {
+      setResult(null);
+      return;
+    }
+    const source = opened?.source;
+    presentResult(res, source);
+    // The next tool goes on from here, unless this recording is being worked on right now
+    if (source && !isRunning) {
+      setQueue((prev) => prev.map((it) => (it.id === source.id ? {...source, status: 'done', result: res} : it)));
+    }
+  };
+  const restoreResultRef = useRef(restoreResult);
+  restoreResultRef.current = restoreResult;
 
   useEffect(() => {
     window.history.replaceState({screen: 'home'}, '');
     const onPopState = (e: PopStateEvent) => {
       setSheet(null);
-      showScreen((e.state as {screen?: Screen} | null)?.screen ?? 'home');
+      const state = e.state as {screen?: Screen; resultId?: string} | null;
+      if (state?.resultId) restoreResultRef.current(state.resultId);
+      showScreen(state?.screen ?? 'home');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -424,12 +450,17 @@ export default function App() {
     }
   }, [result?.id, result?.mode]);
 
-  const openResult = (res: PipelineResult, source?: BatchQueueItem, replace = false) => {
+  const presentResult = (res: PipelineResult, source?: BatchQueueItem) => {
+    openedRef.current.set(res.id, {result: res, source});
     setResult(res);
     // Cut times belong to the audio the ums were found in, which earlier steps may already have shortened.
     const original = res.mode === 'uhm' ? source?.file : (source?.originalFile ?? source?.file);
     updateAudioPreview(res.outputWavBlob ?? source?.file, original);
-    navigate('result', replace);
+  };
+
+  const openResult = (res: PipelineResult, source?: BatchQueueItem, replace = false) => {
+    presentResult(res, source);
+    navigate('result', replace, res.id);
   };
 
   const openItem = (item: BatchQueueItem, replace = false) => {
@@ -474,6 +505,7 @@ export default function App() {
       });
     }
     openWhenDoneRef.current = null;
+    setStripClosed(false);
     setLastSteps(request.steps);
     setRunRequest(request);
     navigate('work');
@@ -528,8 +560,9 @@ export default function App() {
   const handleAddFiles = (incoming: File[]) => {
     if (incoming.length === 0 || isRunning) return;
     // Away from the current work, recordings that are all finished make room for the new ones.
-    const startFresh = screen !== 'work' && queue.every((it) => it.status === 'done');
+    const startFresh = screen !== 'work' && (stripClosed || queue.every((it) => it.status === 'done'));
     if (startFresh) uhmPcmCacheRef.current.clear();
+    setStripClosed(false);
     setQueue((prev) => appendFilesToQueue(startFresh ? [] : prev, incoming));
     navigate('work');
   };
@@ -561,14 +594,20 @@ export default function App() {
     if (item) openItem(item);
   };
 
-  const findSourceItem = (res: PipelineResult) =>
-    queue.find((it) => it.result?.id === res.id) ??
-    queue.find((it) => res.id.startsWith(fileKey(it.file)));
+  const findSourceItem = (res: PipelineResult) => {
+    const current = queue.find((it) => it.result?.id === res.id);
+    if (current) return current;
+    // A later tool may have moved the recording on, so use it as it was when this result was opened
+    const opened = openedRef.current.get(res.id)?.source;
+    if (opened && queue.some((it) => it.id === opened.id)) return opened;
+    return queue.find((it) => res.id.startsWith(fileKey(it.file)));
+  };
 
   const handleOpenHistory = (item: PipelineResult) => openResult(item, findSourceItem(item));
 
   const handleDeleteHistory = async (id: string) => {
     await removeHistoryItem(id);
+    openedRef.current.delete(id);
     if (result?.id === id) setResult(null);
     await refreshStorageAndHistory();
   };
@@ -577,6 +616,7 @@ export default function App() {
     uhmPcmCacheRef.current.clear();
     disposeWarmWorkers();
     await clearAllCaches();
+    openedRef.current.clear();
     setResult(null);
   };
 
@@ -633,6 +673,8 @@ export default function App() {
   const commitResult = (updated: PipelineResult) => {
     // An edit can finish after the person has opened something else
     setResult((prev) => (prev?.id === updated.id ? updated : prev));
+    const opened = openedRef.current.get(updated.id);
+    if (opened) openedRef.current.set(updated.id, {...opened, result: updated});
     setQueue((prev) =>
       prev.map((it) => (it.result?.id === updated.id ? {...it, result: updated} : it)),
     );
@@ -803,7 +845,7 @@ export default function App() {
     const source = result && findSourceItem(result);
     if (!result || !source) return;
     setQueue((prev) =>
-      prev.map((it) => (it.id === source.id ? chainItem({...it, result, status: 'done'}) : it)),
+      prev.map((it) => (it.id === source.id ? chainItem({...source, result, status: 'done'}) : it)),
     );
     const language = result.mode === 'ear' ? normalizeWhisperLanguage(result.language) : undefined;
     if (nextMode === 'transcribe' && language) setEngine('whisper');
@@ -906,37 +948,50 @@ export default function App() {
   // Phones: what the current recordings are doing, while another screen is open.
   const running = queue.find((it) => it.status === 'running');
   const doneCount = doneResults.length;
-  const seen = shown === 'result' && single !== null && single.result?.id === result?.id;
+  // A single result that has been opened is under Earlier from then on
+  const seen = single?.result !== undefined && openedRef.current.get(single.result.id)?.result === single.result;
   const strip = shown !== 'working' &&
     shown !== 'setup' &&
     shown !== 'batchDone' &&
     queue.length > 0 &&
-    !(seen && !isRunning) && (
-      <button
-        type="button"
-        onClick={() => (single?.result && !isRunning ? openItem(single) : navigate('work'))}
-        className="row-press lg:hidden shrink-0 flex min-h-[46px] w-full items-center gap-3 border-y border-line bg-surface px-5 text-left text-sm"
-      >
-        <span className="min-w-0 flex-1 truncate">
-          <strong className="font-semibold">
-            {isRunning
-              ? single
-                ? 'Working.'
-                : `${doneCount} of ${queue.length} done.`
-              : isBatchDone
-                ? `${describeOutcome(queue)}.`
-                : single?.result
-                  ? 'Ready.'
-                  : `${plural(queue.length, 'recording')} added.`}
-          </strong>{' '}
-          <span className="text-sub">
-            {running ? `${itemName(running)} is at ${running.progressPct ?? 0}%` : single ? itemName(single) : ''}
+    (isRunning || !(seen || stripClosed)) && (
+      <div className="lg:hidden shrink-0 flex border-y border-line bg-surface">
+        <button
+          type="button"
+          onClick={() => (single?.result && !isRunning ? openItem(single) : navigate('work'))}
+          className={`row-press flex min-h-[46px] min-w-0 flex-1 items-center gap-3 pl-5 text-left text-sm ${isRunning ? 'pr-5' : 'pr-2'}`}
+        >
+          <span className="min-w-0 flex-1 truncate">
+            <strong className="font-semibold">
+              {isRunning
+                ? single
+                  ? 'Working.'
+                  : `${doneCount} of ${queue.length} done.`
+                : isBatchDone
+                  ? `${describeOutcome(queue)}.`
+                  : single?.result
+                    ? 'Ready.'
+                    : `${plural(queue.length, 'recording')} added.`}
+            </strong>{' '}
+            <span className="text-sub">
+              {running ? `${itemName(running)} is at ${running.progressPct ?? 0}%` : single ? itemName(single) : ''}
+            </span>
           </span>
-        </span>
-        <span className="font-semibold text-action underline decoration-1 underline-offset-4">
-          {single ? (single.result ? 'Open' : 'Show') : 'Batch'}
-        </span>
-      </button>
+          <span className="font-semibold text-action underline decoration-1 underline-offset-4">
+            {single ? (single.result ? 'Open' : 'Show') : 'Batch'}
+          </span>
+        </button>
+        {!isRunning && (
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => setStripClosed(true)}
+            className="row-press flex w-12 shrink-0 items-center justify-center text-sub"
+          >
+            <X className="h-[18px] w-[18px]" strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        )}
+      </div>
     );
 
   const meanwhile = !isMobileDevice()

@@ -354,3 +354,14 @@ test('createStreamResampler keeps exact timing across small chunks and removes a
   const aliased = run(48000, 16000, 12000, 1).slice(200, -200);
   assert.ok(Math.max(...aliased.map(Math.abs)) < 0.02);
 });
+
+test('splitSpeechChunks keeps the speech of a quiet recording and still drops its pauses', () => {
+  const sr = 16000;
+  const pcm = new Float32Array(sr * 6);
+  for (const [from, to] of [[1, 2], [4, 5]]) {
+    for (let i = from * sr; i < to * sr; i++) pcm[i] = Math.sin(i * 0.1) * 0.002;
+  }
+  const chunks = splitSpeechChunks(pcm, sr);
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[0].startSec <= 1 && chunks[1].startSec > 3.5);
+});
