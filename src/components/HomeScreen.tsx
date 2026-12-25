@@ -14,6 +14,8 @@ interface HomeScreenProps {
   onOpen: (item: PipelineResult) => void;
   onSeeAll: () => void;
   onSettings: () => void;
+  /** Undefined once the app is installed. */
+  onInstall?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -25,6 +27,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpen,
   onSeeAll,
   onSettings,
+  onInstall,
 }) => (
   <main className="flex-1 min-h-0 overflow-y-auto flex flex-col">
     <header className="lg:hidden flex items-center justify-between pl-5 pr-2.5 pt-[max(12px,env(safe-area-inset-top))] pb-2">
@@ -63,6 +66,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button type="button" disabled={isRunning} onClick={onSample} className="btn-text">
             Try a 2-second sample
           </button>
+          {onInstall && (
+            <button type="button" onClick={onInstall} className="btn-text">
+              Install the app
+            </button>
+          )}
         </div>
         {isRunning && (
           <p className="text-center text-[15px] text-sub">You can add more when the current work is done.</p>

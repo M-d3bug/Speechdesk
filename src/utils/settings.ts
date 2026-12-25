@@ -24,6 +24,8 @@ export interface AppSettings {
   uhmBias: UhmBias;
   /** Voices with less than this part of the talking are ignored. */
   minSpeakerShare: number;
+  /** Size of the transcript on screen, in pixels. */
+  textSize: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -39,10 +41,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lufsPreset: 'spotify',
   uhmBias: 'balanced',
   minSpeakerShare: 0.05,
+  textSize: 16,
 };
 
 const SETTINGS_KEY = 'speechdesk_settings_v1';
 const BATTERY_SAVER_THREADS = 2;
+
+export const TEXT_SIZE_MIN = 12;
+export const TEXT_SIZE_MAX = 28;
 
 const ALLOWED: Partial<Record<keyof AppSettings, readonly unknown[]>> = {
   engine: ['auto', 'voz', 'whisper', 'phonon'],
@@ -53,6 +59,7 @@ const ALLOWED: Partial<Record<keyof AppSettings, readonly unknown[]>> = {
   lufsPreset: ['spotify', 'applePodcasts', 'youtube', 'broadcast'],
   uhmBias: ['precision', 'balanced', 'recall'],
   minSpeakerShare: [0, 0.05, 0.1, 0.15, 0.2, 0.25],
+  textSize: Array.from({length: TEXT_SIZE_MAX - TEXT_SIZE_MIN + 1}, (_, i) => TEXT_SIZE_MIN + i),
 };
 
 /** Reads saved settings, replacing anything missing or no longer valid with its default. */

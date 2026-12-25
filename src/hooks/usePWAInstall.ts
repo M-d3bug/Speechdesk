@@ -5,6 +5,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+/** Use it once, in App: the browser makes its install offer a single time, soon after the page opens. */
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
@@ -17,7 +18,9 @@ export function usePWAInstall() {
     setIsInstalled(standalone);
 
     const ios =
-      /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+      // iPads present themselves as a Mac with a touch screen
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) &&
       !(window as Window & { MSStream?: unknown }).MSStream;
     setIsIOS(ios);
 

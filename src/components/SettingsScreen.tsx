@@ -4,10 +4,9 @@ import type {BrowserNotificationPermission} from '../services/notifications';
 import type {CachedModelEntry, SubtitleWrapOptions} from '../types';
 import {formatBytesCompact} from '../utils/cacheInfo';
 import type {AppSettings} from '../utils/settings';
-import {InstallRow} from './InstallRow';
 import {FORMAT_OPTIONS, LANGUAGE_OPTIONS, TIMING_OPTIONS, WHISPER_SIZE_OPTIONS} from './sheets';
 import {SubtitleWrapFields} from './SubtitleWrapFields';
-import {ScreenHeader, SectionTitle, SelectRow, SwitchRow} from './ui';
+import {ActionRow, ScreenHeader, SectionTitle, SelectRow, SwitchRow} from './ui';
 
 const Group: React.FC<{title: string; children: React.ReactNode}> = ({title, children}) => (
   <section>
@@ -26,6 +25,8 @@ interface SettingsScreenProps {
   notifyOn: boolean;
   notifyPermission: BrowserNotificationPermission;
   onToggleNotify: () => void;
+  /** Undefined once the app is installed. */
+  onInstall?: () => void;
   isRunning: boolean;
   storageMB: number;
   onStorageChanged: () => Promise<void>;
@@ -43,6 +44,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   notifyOn,
   notifyPermission,
   onToggleNotify,
+  onInstall,
   onBack,
   ...storage
 }) => (
@@ -170,7 +172,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             ]}
             onChange={onChangeTheme}
           />
-          <InstallRow />
+          {onInstall && (
+            <ActionRow
+              label="Install on this device"
+              hint="Opens in its own window, and works offline"
+              onClick={onInstall}
+            />
+          )}
         </Group>
 
         <Storage {...storage} />

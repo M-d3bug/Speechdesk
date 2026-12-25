@@ -16,6 +16,7 @@ import {
   replaceAllInWords,
   replaceLineWords,
 } from '../utils/transcriptEdit';
+import {TEXT_SIZE_MAX, TEXT_SIZE_MIN} from '../utils/settings';
 import {ExportSheet, SpeakersSheet, speakersIn} from './sheets';
 import {ActionRow, BackButton, IconButton, Sheet, SwitchRow} from './ui';
 
@@ -56,7 +57,8 @@ const EditableLine: React.FC<{index: number; value: string; onCommit: (next: str
           e.currentTarget.blur();
         }
       }}
-      className="field my-1 block resize-none overflow-hidden text-lg leading-[1.5]"
+      // Never under 16px: iOS zooms the page into smaller fields
+      className="field my-1 block resize-none overflow-hidden leading-[1.5] text-[max(16px,1em)]"
     />
   );
 };
@@ -195,6 +197,8 @@ interface TranscriptScreenProps {
   canContinue: boolean;
   /** Other work is going on, so starting more has to wait. */
   isRunning: boolean;
+  textSize: number;
+  onChangeTextSize: (px: number) => void;
   exportFormat: TranscriptFormat;
   subtitleWrap: SubtitleWrapOptions;
   onChangeSubtitleWrap: (wrap: SubtitleWrapOptions) => void;
@@ -490,7 +494,7 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
         onTouchMove={pauseFollow}
         className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 lg:px-12 lg:py-7"
       >
-        <div className="max-w-[640px]">
+        <div className="max-w-[640px]" style={{fontSize: props.textSize}}>
           {!hasWords ? (
             <p className="text-lg text-sub">No speech was found in this recording.</p>
           ) : view === 'words' ? (
@@ -534,7 +538,7 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                           seekToRow(Number(start));
                         }
                       }}
-                      className="min-w-0 flex-1 break-words text-lg leading-[1.58] lg:text-xl"
+                      className="min-w-0 flex-1 break-words leading-[1.58]"
                     >
                       {lines.slice(from, to).map((line, i) => (
                         <Phrase
@@ -569,6 +573,24 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
           <div className="rows">
             {hasWords && (
               <>
+                <label className="row">
+                  <span className="flex-1 font-medium">Text size</span>
+                  <span aria-hidden="true" className="text-sm text-sub">
+                    A
+                  </span>
+                  <input
+                    type="range"
+                    min={TEXT_SIZE_MIN}
+                    max={TEXT_SIZE_MAX}
+                    value={props.textSize}
+                    aria-valuetext={`${props.textSize} pixels`}
+                    onChange={(e) => props.onChangeTextSize(Number(e.target.value))}
+                    className="h-11 w-[46%] cursor-pointer accent-action"
+                  />
+                  <span aria-hidden="true" className="text-2xl leading-none text-sub">
+                    A
+                  </span>
+                </label>
                 <ActionRow
                   label="Edit text"
                   onClick={() => {

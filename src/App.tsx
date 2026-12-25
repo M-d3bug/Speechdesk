@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {HistoryScreen} from './components/HistoryScreen';
 import {HomeScreen} from './components/HomeScreen';
+import {InstallSheet} from './components/InstallSheet';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {Player} from './components/Player';
 import {describeOutcome, itemName} from './components/QueueText';
@@ -15,6 +16,7 @@ import {VideoCaptionPreview} from './components/VideoCaptionPreview';
 import {BatchDoneScreen, WorkingScreen} from './components/WorkScreens';
 import {useDurations} from './hooks/useDurations';
 import {useMediaRunner, type RunRequest} from './hooks/useMediaRunner';
+import {usePWAInstall} from './hooks/usePWAInstall';
 import {decodeMediaToMono} from './services/audioDecoder';
 import {
   clearAllCaches,
@@ -141,7 +143,8 @@ export default function App() {
   });
 
   const [screen, setScreen] = useState<Screen>('home');
-  const [sheet, setSheet] = useState<'model' | 'tools' | null>(null);
+  const [sheet, setSheet] = useState<'model' | 'tools' | 'install' | null>(null);
+  const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [storageMB, setStorageMB] = useState(0);
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [notifyEnabled, setNotifyEnabled] = useState<boolean>(() => {
@@ -225,6 +228,13 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  const handleInstall = isInstalled
+    ? undefined
+    : () => {
+        if (isInstallable) void install();
+        else setSheet('install');
+      };
 
   const goBack = () => window.history.back();
 
@@ -965,6 +975,7 @@ export default function App() {
           onOpen={handleOpenHistory}
           onSeeAll={() => navigate('history')}
           onSettings={() => navigate('settings')}
+          onInstall={handleInstall}
       />
     ),
     history: () => (
@@ -987,6 +998,7 @@ export default function App() {
         notifyOn={notifyEnabled && notifyPermission === 'granted'}
         notifyPermission={notifyPermission}
         onToggleNotify={handleToggleNotifications}
+        onInstall={handleInstall}
         isRunning={isRunning}
         storageMB={storageMB}
         onStorageChanged={refreshStorageAndHistory}
@@ -1047,6 +1059,8 @@ export default function App() {
           {...resultProps}
           key={resultProps.result.id}
           currentTimeSec={currentTimeSec}
+          textSize={settings.textSize}
+          onChangeTextSize={(textSize) => handleChangeSettings({textSize})}
           exportFormat={settings.exportFormat}
           subtitleWrap={subtitleWrap}
           onChangeSubtitleWrap={setSubtitleWrap}
@@ -1157,6 +1171,7 @@ export default function App() {
           onClose={() => setSheet(null)}
         />
       )}
+      {sheet === 'install' && <InstallSheet isIOS={isIOS} onClose={() => setSheet(null)} />}
       {sheet === 'tools' && (
         <ToolsSheet
           intro={`Does one thing with ${toolsTarget}. You get the result by itself.`}
