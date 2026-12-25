@@ -17,7 +17,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import type {
   AppMode,
   PipelineResult,
@@ -26,6 +27,7 @@ import type {
   WordSpan,
 } from '../types';
 import {
+  type TranscriptLine,
   TRANSCRIPT_FORMAT_META,
   exportTranscript,
   formatClockPrecise,
@@ -42,6 +44,7 @@ import {
   replaceLineWords,
 } from '../utils/transcriptEdit';
 import {ModelIcon} from './ModelMarks';
+import {SubtitleWrapFields} from './SubtitleWrapFields';
 
 const MODE_LABELS: Record<AppMode, string> = {
   transcribe: 'Transcribe',
@@ -101,10 +104,167 @@ const EditableLineInput: React.FC<{
   );
 };
 
+const renderHighlightedText = (text: string, query: string) => {
+  const q = query.trim();
+  if (!q) return text;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const parts = text.split(new RegExp(`(${escaped})`, 'gi'));
+  return parts.map((part, idx) =>
+    part.toLowerCase() === q.toLowerCase() ? (
+      <mark key={idx} className="bg-[var(--highlight)] text-[var(--ink)] rounded-sm px-0.5">
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    ),
+  );
+};
+
+/** Keeps one function identity across renders while always calling the latest version, so memoized rows can skip. */
+function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const latest = useRef(fn);
+  latest.current = fn;
+  return useCallback((...args: A) => latest.current(...args), []);
+}
+
+const WordRow = React.memo<{
+  word: WordSpan;
+  index: number;
+  isActive: boolean;
+  registerRef: (index: number, el: HTMLButtonElement | null) => void;
+  onSeek: (sec: number) => void;
+}>(({word: w, index, isActive, registerRef, onSeek}) => (
+  <button
+    ref={(el) => {
+      registerRef(index, el);
+    }}
+    type="button"
+    data-active={isActive ? 'true' : undefined}
+    onClick={() => onSeek(w.start)}
+    className={`w-full text-left grid grid-cols-[auto_minmax(0,1fr)] sm:grid-cols-[156px_1fr] gap-4 px-2.5 py-2 hover:bg-[var(--surface-hover)] transition-colors items-baseline rounded ${
+      isActive ? 'bg-[var(--active-row)] ring-1 ring-inset ring-[var(--accent-border)]' : ''
+    }`}
+  >
+    <span className="font-mono-nums text-xs text-[var(--ink-muted)] whitespace-nowrap">
+      {formatClockPrecise(w.start)} – {formatClockPrecise(w.end)}
+    </span>
+    <span
+      dir="auto"
+      className={`text-sm break-words ${
+        isActive ? 'text-[var(--accent)] font-medium' : 'text-[var(--ink)]'
+      }`}
+    >
+      {w.text}
+    </span>
+  </button>
+));
+
+const PhraseRow = React.memo<{
+  line: TranscriptLine;
+  index: number;
+  /** Playback time for the active row, -1 for every other row so they do not re-render during playback. */
+  activeTimeSec: number;
+  isCurrentMatch: boolean;
+  isSearchHit: boolean;
+  speakerText: string | null;
+  searchQuery: string;
+  preciseTiming: boolean;
+  isEditing: boolean;
+  registerRef: (index: number, el: HTMLDivElement | null) => void;
+  onSeek: (sec: number) => void;
+  onCommit: (line: TranscriptLine, nextText: string) => void;
+}>(
+  ({
+    line,
+    index,
+    activeTimeSec,
+    isCurrentMatch,
+    isSearchHit,
+    speakerText,
+    searchQuery,
+    preciseTiming,
+    isEditing,
+    registerRef,
+    onSeek,
+    onCommit,
+  }) => {
+    const lineActive = activeTimeSec >= 0;
+    return (
+      <div
+        ref={(el) => {
+          registerRef(index, el);
+        }}
+        data-active={lineActive ? 'true' : undefined}
+        className={`grid grid-cols-1 sm:grid-cols-[148px_1fr] gap-1.5 sm:gap-4 px-2.5 py-3 items-baseline transition-colors rounded ${
+          isCurrentMatch
+            ? 'bg-[var(--highlight)]'
+            : lineActive
+              ? 'bg-[var(--active-row)] ring-1 ring-inset ring-[var(--accent-border)]'
+              : isSearchHit
+                ? 'bg-[var(--surface-muted)]'
+                : 'hover:bg-[var(--surface-hover)]'
+        }`}
+      >
+        <div className="flex flex-wrap sm:flex-col items-baseline gap-x-2">
+          <button
+            type="button"
+            onClick={() => onSeek(line.start)}
+            className="text-left font-mono-nums text-xs text-[var(--ink-muted)] hover:text-[var(--accent)] whitespace-nowrap"
+          >
+            {preciseTiming
+              ? `${formatClockPrecise(line.start)} – ${formatClockPrecise(line.end)}`
+              : `${formatClockShort(line.start)} – ${formatClockShort(line.end)}`}
+          </button>
+          {speakerText && (
+            <span className="text-xs font-semibold text-[var(--accent)] truncate max-w-[140px]">
+              {renderHighlightedText(speakerText, searchQuery)}
+            </span>
+          )}
+        </div>
+
+        {isEditing ? (
+          <EditableLineInput
+            index={index}
+            value={line.text}
+            onCommit={(nextText) => onCommit(line, nextText)}
+          />
+        ) : (
+          <p dir="auto" className="min-w-0 break-words text-[14px] text-[var(--ink)] leading-relaxed">
+            {searchQuery.trim()
+              ? renderHighlightedText(line.text, searchQuery)
+              : line.words.map((w, wi) => {
+                  const wordActive =
+                    activeTimeSec >= w.start && activeTimeSec < Math.max(w.start + 0.05, w.end);
+                  return (
+                    <React.Fragment key={`${w.start}-${wi}`}>
+                      <button
+                        type="button"
+                        onClick={() => onSeek(w.start)}
+                        title={`${formatClockPrecise(w.start)} – ${formatClockPrecise(w.end)}`}
+                        className={`inline text-left rounded-sm transition-colors hover:text-[var(--accent)] ${
+                          wordActive
+                            ? 'text-[var(--accent)] underline decoration-[var(--accent)] decoration-2 underline-offset-4'
+                            : ''
+                        }`}
+                      >
+                        {w.text}
+                      </button>
+                      {wi < line.words.length - 1 ? ' ' : null}
+                    </React.Fragment>
+                  );
+                })}
+          </p>
+        )}
+      </div>
+    );
+  },
+);
+
 interface ResultPanelProps {
   result: PipelineResult;
   currentTimeSec?: number;
   canContinueAudio?: boolean;
+  exportFormat: TranscriptFormat;
   subtitleWrap?: SubtitleWrapOptions;
   onChangeSubtitleWrap?: (wrap: SubtitleWrapOptions) => void;
   canUndo?: boolean;
@@ -132,6 +292,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
   result,
   currentTimeSec = -1,
   canContinueAudio = false,
+  exportFormat,
   subtitleWrap = DEFAULT_WRAP,
   onChangeSubtitleWrap,
   canUndo = false,
@@ -159,7 +320,8 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
   const [copied, setCopied] = useState(false);
   const [matchCursor, setMatchCursor] = useState(0);
   const [autoFollow, setAutoFollow] = useState(true);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Map<number, HTMLDivElement | null>>(new Map());
   const wordRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
@@ -188,21 +350,41 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
 
   useEffect(() => {
     if (!moreOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMoreOpen(false);
-      }
-    };
+    const close = () => setMoreOpen(false);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreOpen(false);
+      if (e.key === 'Escape') close();
     };
-    window.addEventListener('mousedown', onPointerDown);
+    // Only a width change moves the button; phones also fire resize when the on-screen keyboard opens.
+    const openedWidth = window.innerWidth;
+    const onResize = () => {
+      if (window.innerWidth !== openedWidth) close();
+    };
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
     return () => {
-      window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
     };
   }, [moreOpen]);
+
+  // Rendered at the end of <body>: inside the transcript card it would be cut off by the card's rounded, clipped edge.
+  const openMoreMenu = () => {
+    const btn = moreButtonRef.current?.getBoundingClientRect();
+    if (!btn) return;
+    if (window.innerWidth < 640) {
+      setMenuStyle({});
+    } else {
+      const spaceBelow = window.innerHeight - btn.bottom;
+      const openUp = spaceBelow < 320 && btn.top > spaceBelow;
+      setMenuStyle({
+        right: Math.max(8, document.documentElement.clientWidth - btn.right),
+        ...(openUp
+          ? {bottom: window.innerHeight - btn.top + 6, maxHeight: btn.top - 14}
+          : {top: btn.bottom + 6, maxHeight: spaceBelow - 14}),
+      });
+    }
+    setMoreOpen(true);
+  };
 
   const lines = useMemo(() => groupWordsIntoLines(result.words), [result.words]);
   const speakers = useMemo(() => getUniqueSpeakers(result.words), [result.words]);
@@ -387,21 +569,16 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
     });
   };
 
-  const renderHighlightedText = (text: string) => {
-    const q = searchQuery.trim();
-    if (!q) return text;
-    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const parts = text.split(new RegExp(`(${escaped})`, 'gi'));
-    return parts.map((part, idx) =>
-      part.toLowerCase() === q.toLowerCase() ? (
-        <mark key={idx} className="bg-[var(--highlight)] text-[var(--ink)] rounded-sm px-0.5">
-          {part}
-        </mark>
-      ) : (
-        <React.Fragment key={idx}>{part}</React.Fragment>
-      ),
-    );
-  };
+  const seekToRow = useStableCallback(handleSeekAndFollow);
+  const registerWordRef = useCallback((idx: number, el: HTMLButtonElement | null) => {
+    wordRefs.current.set(idx, el);
+  }, []);
+  const registerLineRef = useCallback((idx: number, el: HTMLDivElement | null) => {
+    lineRefs.current.set(idx, el);
+  }, []);
+  const commitLine = useStableCallback((line: TranscriptLine, nextText: string) => {
+    if (nextText !== line.text) onUpdateWords?.(replaceLineWords(result.words, line, nextText));
+  });
 
   return (
     <section aria-labelledby="result-heading" className="space-y-4 swiss-reveal">
@@ -822,37 +999,52 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                   {copied ? 'Copied' : 'Copy'}
                 </button>
 
-                {PRIMARY_FORMATS.map((fmt) => (
+                {(PRIMARY_FORMATS.includes(exportFormat)
+                  ? PRIMARY_FORMATS
+                  : [exportFormat, ...PRIMARY_FORMATS]
+                ).map((fmt) => (
                   <button
                     key={fmt}
                     type="button"
                     onClick={() => triggerExport(fmt)}
-                    className="swiss-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors whitespace-nowrap shrink-0"
+                    className={`swiss-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)] border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      fmt === exportFormat
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border-strong)] bg-[var(--surface-muted)]'
+                    }`}
                   >
                     <Download className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
                     .{fmt.toUpperCase()}
                   </button>
                 ))}
 
-                <div ref={menuRef} className="relative">
+                <div>
                   <button
+                    ref={moreButtonRef}
                     type="button"
                     aria-haspopup="menu"
                     aria-expanded={moreOpen}
-                    onClick={() => setMoreOpen((v) => !v)}
+                    onClick={() => (moreOpen ? setMoreOpen(false) : openMoreMenu())}
                     className="swiss-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors whitespace-nowrap shrink-0"
                   >
                     More
                     <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
                   </button>
 
-                  {moreOpen && (
+                  {moreOpen && createPortal(
+                    <div
+                      className="fixed inset-0 z-50 bg-black/45 sm:bg-transparent"
+                      onClick={(e) => {
+                        if (e.target === e.currentTarget) setMoreOpen(false);
+                      }}
+                    >
                     <div
                       role="menu"
                       aria-label="Additional export formats and subtitle wrapping"
-                      className="swiss-reveal absolute right-0 mt-1.5 w-64 bg-[var(--surface)] border border-[var(--border-strong)] rounded-md py-1 z-30 shadow-lg"
+                      style={menuStyle}
+                      className="swiss-reveal fixed inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-xl pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:inset-auto sm:w-64 sm:rounded-md sm:py-1 bg-[var(--surface)] border border-[var(--border-strong)] shadow-lg text-[var(--ink)]"
                     >
-                      {EXTRA_FORMATS.map((fmt) => {
+                      {EXTRA_FORMATS.filter((fmt) => fmt !== exportFormat).map((fmt) => {
                         const meta = TRANSCRIPT_FORMAT_META.find((m) => m.id === fmt)!;
                         return (
                           <button
@@ -860,7 +1052,7 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                             type="button"
                             role="menuitem"
                             onClick={() => triggerExport(fmt)}
-                            className="w-full text-left px-3 py-2 hover:bg-[var(--surface-hover)] transition-colors flex items-baseline justify-between gap-2"
+                            className="w-full text-left px-4 py-3 sm:px-3 sm:py-2 hover:bg-[var(--surface-hover)] transition-colors flex items-baseline justify-between gap-2"
                           >
                             <span className="text-xs font-medium text-[var(--ink)]">{meta.label}</span>
                             <span className="text-xs text-[var(--ink-muted)] truncate">
@@ -871,49 +1063,16 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
                       })}
 
                       {onChangeSubtitleWrap && (
-                        <div className="mt-1 pt-2 px-3 pb-2 border-t border-[var(--border)] space-y-2">
+                        <div className="mt-1 pt-2 px-4 sm:px-3 pb-2 border-t border-[var(--border)] space-y-2">
                           <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                             Subtitle Wrapping
                           </div>
-                          <div className="grid grid-cols-2 gap-2">
-                            <label className="space-y-1">
-                              <span className="block text-[11px] text-[var(--ink-secondary)]">
-                                Chars / line
-                              </span>
-                              <input
-                                type="number"
-                                min={16}
-                                max={120}
-                                aria-label="Max characters per subtitle line"
-                                value={subtitleWrap.maxCharsPerLine}
-                                onChange={(e) => {
-                                  const v = Math.max(16, Math.min(120, Number(e.target.value) || 42));
-                                  onChangeSubtitleWrap({...subtitleWrap, maxCharsPerLine: v});
-                                }}
-                                className="w-full px-2 py-1 text-xs font-mono-nums bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
-                              />
-                            </label>
-                            <label className="space-y-1">
-                              <span className="block text-[11px] text-[var(--ink-secondary)]">
-                                Max lines
-                              </span>
-                              <input
-                                type="number"
-                                min={1}
-                                max={4}
-                                aria-label="Max subtitle lines"
-                                value={subtitleWrap.maxLines}
-                                onChange={(e) => {
-                                  const v = Math.max(1, Math.min(4, Number(e.target.value) || 2));
-                                  onChangeSubtitleWrap({...subtitleWrap, maxLines: v});
-                                }}
-                                className="w-full px-2 py-1 text-xs font-mono-nums bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
-                              />
-                            </label>
-                          </div>
+                          <SubtitleWrapFields value={subtitleWrap} onChange={onChangeSubtitleWrap} />
                         </div>
                       )}
                     </div>
+                    </div>,
+                    document.body,
                   )}
                 </div>
               </div>
@@ -1154,122 +1313,40 @@ export const ResultPanel: React.FC<ResultPanelProps> = ({
               <p className="py-10 text-center text-sm text-[var(--ink-muted)]">No speech segments detected.</p>
             ) : transcriptView === 'words' ? (
               <div className="divide-y divide-[var(--border)]">
-                {result.words.map((w, idx) => {
-                  const isActive = idx === activeWordIdx;
-                  return (
-                    <button
-                      key={`${w.start}-${idx}`}
-                      ref={(el) => {
-                        wordRefs.current.set(idx, el);
-                      }}
-                      type="button"
-                      data-active={isActive ? 'true' : undefined}
-                      onClick={() => handleSeekAndFollow(w.start)}
-                      className={`w-full text-left grid grid-cols-[156px_1fr] gap-4 px-2.5 py-2 hover:bg-[var(--surface-hover)] transition-colors items-baseline rounded ${
-                        isActive ? 'bg-[var(--active-row)] ring-1 ring-inset ring-[var(--accent-border)]' : ''
-                      }`}
-                    >
-                      <span className="font-mono-nums text-xs text-[var(--ink-muted)] whitespace-nowrap">
-                        {formatClockPrecise(w.start)} – {formatClockPrecise(w.end)}
-                      </span>
-                      <span
-                        dir="auto"
-                        className={`text-sm ${
-                          isActive ? 'text-[var(--accent)] font-medium' : 'text-[var(--ink)]'
-                        }`}
-                      >
-                        {w.text}
-                      </span>
-                    </button>
-                  );
-                })}
+                {result.words.map((w, idx) => (
+                  <WordRow
+                    key={`${w.start}-${idx}`}
+                    word={w}
+                    index={idx}
+                    isActive={idx === activeWordIdx}
+                    registerRef={registerWordRef}
+                    onSeek={seekToRow}
+                  />
+                ))}
               </div>
             ) : (
               <div className="divide-y divide-[var(--border)]">
-                {lines.map((line, idx) => {
-                  const lineActive = idx === activeLineIdx;
-                  const isSearchHit = matchingLineSet.has(idx);
-                  const isCurrentMatch = activeMatchLineIdx === idx;
-                  const speakerText =
-                    line.speaker !== undefined
-                      ? formatSpeakerLabel(line.speaker, result.speakerNames)
-                      : null;
-
-                  return (
-                    <div
-                      key={`${line.start}-${idx}`}
-                      ref={(el) => {
-                        lineRefs.current.set(idx, el);
-                      }}
-                      data-active={lineActive ? 'true' : undefined}
-                      className={`grid grid-cols-1 sm:grid-cols-[148px_1fr] gap-1.5 sm:gap-4 px-2.5 py-3 items-baseline transition-colors rounded ${
-                        isCurrentMatch
-                          ? 'bg-[var(--highlight)]'
-                          : lineActive
-                            ? 'bg-[var(--active-row)] ring-1 ring-inset ring-[var(--accent-border)]'
-                            : isSearchHit
-                              ? 'bg-[var(--surface-muted)]'
-                              : 'hover:bg-[var(--surface-hover)]'
-                      }`}
-                    >
-                      <div className="flex flex-wrap sm:flex-col items-baseline gap-x-2">
-                        <button
-                          type="button"
-                          onClick={() => handleSeekAndFollow(line.start)}
-                          className="text-left font-mono-nums text-xs text-[var(--ink-muted)] hover:text-[var(--accent)] whitespace-nowrap"
-                        >
-                          {hasPreciseTiming
-                            ? `${formatClockPrecise(line.start)} – ${formatClockPrecise(line.end)}`
-                            : `${formatClockShort(line.start)} – ${formatClockShort(line.end)}`}
-                        </button>
-                        {speakerText && (
-                          <span className="text-xs font-semibold text-[var(--accent)] truncate max-w-[140px]">
-                            {renderHighlightedText(speakerText)}
-                          </span>
-                        )}
-                      </div>
-
-                      {isEditing && onUpdateWords ? (
-                        <EditableLineInput
-                          index={idx}
-                          value={line.text}
-                          onCommit={(nextText) => {
-                            if (nextText !== line.text) {
-                              onUpdateWords(replaceLineWords(result.words, line, nextText));
-                            }
-                          }}
-                        />
-                      ) : (
-                        <p dir="auto" className="text-[14px] text-[var(--ink)] leading-relaxed">
-                          {searchQuery.trim()
-                            ? renderHighlightedText(line.text)
-                            : line.words.map((w, wi) => {
-                                const wordActive =
-                                  currentTimeSec >= w.start &&
-                                  currentTimeSec < Math.max(w.start + 0.05, w.end);
-                                return (
-                                  <React.Fragment key={`${w.start}-${wi}`}>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSeekAndFollow(w.start)}
-                                      title={`${formatClockPrecise(w.start)} – ${formatClockPrecise(w.end)}`}
-                                      className={`inline text-left rounded-sm transition-colors hover:text-[var(--accent)] ${
-                                        wordActive
-                                          ? 'text-[var(--accent)] underline decoration-[var(--accent)] decoration-2 underline-offset-4'
-                                          : ''
-                                      }`}
-                                    >
-                                      {w.text}
-                                    </button>
-                                    {wi < line.words.length - 1 ? ' ' : null}
-                                  </React.Fragment>
-                                );
-                              })}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
+                {lines.map((line, idx) => (
+                  <PhraseRow
+                    key={`${line.start}-${idx}`}
+                    line={line}
+                    index={idx}
+                    activeTimeSec={idx === activeLineIdx ? currentTimeSec : -1}
+                    isCurrentMatch={activeMatchLineIdx === idx}
+                    isSearchHit={matchingLineSet.has(idx)}
+                    speakerText={
+                      line.speaker !== undefined
+                        ? formatSpeakerLabel(line.speaker, result.speakerNames)
+                        : null
+                    }
+                    searchQuery={searchQuery}
+                    preciseTiming={hasPreciseTiming}
+                    isEditing={isEditing && Boolean(onUpdateWords)}
+                    registerRef={registerLineRef}
+                    onSeek={seekToRow}
+                    onCommit={commitLine}
+                  />
+                ))}
               </div>
             )}
           </div>

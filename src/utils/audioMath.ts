@@ -65,6 +65,65 @@ export function resampleLinear(
   return out;
 }
 
+/**
+ * Windowed-sinc resampler for audio that arrives in pieces. Carries its position and filter history between
+ * pieces, so timestamps do not drift however small they are.
+ */
+export function createStreamResampler(
+  fromRate: number,
+  toRate: number,
+): {push: (chunk: Float32Array) => Float32Array; flush: () => Float32Array} {
+  if (fromRate === toRate) return {push: (chunk) => chunk, flush: () => new Float32Array(0)};
+
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const divisor = gcd(fromRate, toRate);
+  const step = fromRate / divisor;
+  const phases = toRate / divisor;
+  const cutoff = Math.min(1, toRate / fromRate) * 0.9;
+  const half = Math.ceil(8 / cutoff);
+  const taps = half * 2;
+  const kernel = new Float32Array(phases * taps);
+  for (let p = 0; p < phases; p++) {
+    let sum = 0;
+    for (let k = 0; k < taps; k++) {
+      const x = k - half + 1 - p / phases;
+      const sinc = x === 0 ? 1 : Math.sin(Math.PI * cutoff * x) / (Math.PI * cutoff * x);
+      const v = sinc * (0.5 + 0.5 * Math.cos((Math.PI * x) / half));
+      kernel[p * taps + k] = v;
+      sum += v;
+    }
+    for (let k = 0; k < taps; k++) kernel[p * taps + k] /= sum;
+  }
+
+  let tail = new Float32Array(half - 1);
+  let tailStart = -(half - 1);
+  let pos = 0;
+  let phase = 0;
+
+  const push = (chunk: Float32Array): Float32Array => {
+    const buf = new Float32Array(tail.length + chunk.length);
+    buf.set(tail);
+    buf.set(chunk, tail.length);
+    const out = new Float32Array(Math.ceil((chunk.length * phases) / step) + 1);
+    let n = 0;
+    while (pos + half < tailStart + buf.length) {
+      const first = pos - half + 1 - tailStart;
+      let acc = 0;
+      for (let k = 0; k < taps; k++) acc += buf[first + k] * kernel[phase * taps + k];
+      out[n++] = acc;
+      phase += step;
+      pos += Math.floor(phase / phases);
+      phase %= phases;
+    }
+    const drop = Math.min(buf.length, pos - half + 1 - tailStart);
+    tail = buf.slice(drop);
+    tailStart += drop;
+    return out.slice(0, n);
+  };
+
+  return {push, flush: () => push(new Float32Array(half))};
+}
+
 // 15-tap symmetric low-pass Hamming-windowed sinc FIR (fc ≈ 7.2 kHz at 48 kHz), normalized to unit DC gain
 const LP_48K_TO_16K_RAW = [
   -0.00405, -0.00791, -0.00285, 0.02581, 0.07524, 0.13019, 0.17148, 0.18618,

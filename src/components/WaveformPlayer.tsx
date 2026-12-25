@@ -1,5 +1,6 @@
 import {Pause, Play} from 'lucide-react';
 import React, {useEffect, useMemo, useState} from 'react';
+import {SAMPLED_PEAKS_MIN_BYTES, computeSampledPeaks} from '../services/waveformPeaks';
 import type {FillerSpan} from '../types';
 import {formatClockShort} from '../utils/audioMath';
 
@@ -27,12 +28,13 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   const [peaks, setPeaks] = useState<number[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [localDuration, setLocalDuration] = useState(durationSec);
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
 
   useEffect(() => {
     setLocalDuration(durationSec);
   }, [durationSec]);
 
-  // Decode normalized waveform peaks off the hardware audio thread using OfflineAudioContext
+  // Small files are decoded whole; larger ones are sampled so a long recording never sits decoded in memory
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
@@ -50,13 +52,21 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     const decode = async () => {
       try {
         const res = await fetch(src, {signal: controller.signal});
-        const contentLen = Number(res.headers.get('content-length') || 0);
-        if (contentLen > MAX_PREVIEW_BYTES) {
-          if (!cancelled) setPeaks(fallbackPeaks());
-          return;
-        }
         const blob = await res.blob();
         if (cancelled) return;
+        if (blob.size > SAMPLED_PEAKS_MIN_BYTES) {
+          try {
+            const sampled = await computeSampledPeaks(blob, BAR_COUNT, () => cancelled);
+            if (cancelled) return;
+            setLocalDuration(sampled.durationSec);
+            const loudest = Math.max(0.001, ...sampled.peaks);
+            setPeaks(sampled.peaks.map((p) => Math.max(0.12, p / loudest)));
+            return;
+          } catch {
+            // Format cannot be sampled in this browser: decode it whole below
+          }
+          if (cancelled) return;
+        }
         if (blob.size > MAX_PREVIEW_BYTES) {
           setPeaks(fallbackPeaks());
           return;
@@ -127,7 +137,8 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   const effectiveDuration = localDuration > 0 ? localDuration : durationSec;
   const safeCurrent = Math.max(0, currentTimeSec);
   const progressRatio =
-    effectiveDuration > 0 ? Math.min(1, safeCurrent / effectiveDuration) : 0;
+    dragRatio ?? (effectiveDuration > 0 ? Math.min(1, safeCurrent / effectiveDuration) : 0);
+  const shownSec = dragRatio !== null ? dragRatio * effectiveDuration : safeCurrent;
 
   const togglePlay = () => {
     const el = audioRef.current;
@@ -139,10 +150,40 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     }
   };
 
-  const handleBarClick = (idx: number) => {
-    if (effectiveDuration <= 0) return;
-    const targetSec = ((idx + 0.5) / BAR_COUNT) * effectiveDuration;
-    onSeek(targetSec);
+  const ratioFromPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (effectiveDuration <= 0 || !e.isPrimary || e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragRatio(ratioFromPointer(e));
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRatio !== null && e.isPrimary) setDragRatio(ratioFromPointer(e));
+  };
+
+  // Seek once on release, so dragging stays smooth and does not decode at every position it passes
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRatio === null || !e.isPrimary) return;
+    setDragRatio(null);
+    onSeek(ratioFromPointer(e) * effectiveDuration);
+  };
+
+  const handleSliderKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const el = audioRef.current;
+    if (!el || effectiveDuration <= 0) return;
+    const targets: Record<string, number> = {
+      ArrowLeft: el.currentTime - 5,
+      ArrowRight: el.currentTime + 5,
+      Home: 0,
+      End: effectiveDuration,
+    };
+    if (!(e.key in targets)) return;
+    e.preventDefault();
+    el.currentTime = Math.max(0, Math.min(effectiveDuration, targets[e.key]));
   };
 
   const displayPeaks =
@@ -167,9 +208,21 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
         </button>
 
         <div
-          role="group"
-          aria-label="Audio waveform scrubber"
-          className="relative flex-1 h-12 flex items-center gap-[2px] min-w-0 cursor-pointer"
+          role="slider"
+          tabIndex={0}
+          aria-label="Playback position"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(effectiveDuration)}
+          aria-valuenow={Math.round(shownSec)}
+          aria-valuetext={formatClockShort(shownSec)}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={() => setDragRatio(null)}
+          onKeyDown={handleSliderKeyDown}
+          className={`relative flex-1 h-12 flex items-center gap-px sm:gap-[2px] min-w-0 touch-pan-y select-none rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
+            dragRatio !== null ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
         >
           {displayPeaks.map((amp, idx) => {
             const barRatio = (idx + 0.5) / BAR_COUNT;
@@ -194,27 +247,28 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
             }
 
             return (
-              <button
+              <span
                 key={idx}
-                type="button"
-                tabIndex={-1}
-                aria-label={
-                  effectiveDuration > 0
-                    ? `Seek to ${formatClockShort(barRatio * effectiveDuration)}`
-                    : undefined
-                }
-                onClick={() => handleBarClick(idx)}
-                className={`flex-1 min-w-[1px] rounded-[1px] transition-colors duration-100 ${barColor}`}
+                className={`flex-1 min-w-[1px] rounded-[1px] ${barColor}`}
                 style={{height: `${Math.round(amp * 100)}%`}}
               />
             );
           })}
+          {effectiveDuration > 0 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 rounded-full bg-[var(--accent)]"
+              style={{left: `${progressRatio * 100}%`}}
+            >
+              <span className="absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[var(--accent)]" />
+            </span>
+          )}
         </div>
       </div>
 
       <div className="flex items-center justify-between text-[11px] font-mono-nums text-[var(--ink-muted)] px-0.5">
-        <span>{formatClockShort(safeCurrent)}</span>
-        <span className="hidden sm:inline">Space play/pause · J / L ±5s · Ctrl/⌘+E export</span>
+        <span>{formatClockShort(shownSec)}</span>
+        <span className="hidden sm:inline">Drag to seek · Space play/pause · J / L ±5s · Ctrl/⌘+E export</span>
         <span>{effectiveDuration > 0 ? formatClockShort(effectiveDuration) : '—'}</span>
       </div>
     </div>

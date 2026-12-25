@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createStreamResampler,
   cutFillersFromPCM,
   downsampleTo16k,
   encodeWavBytes,
@@ -331,3 +332,25 @@ test('remapFillersToPackedSegments maps fillers accurately and drops bridge-only
   assert.ok(Math.abs(mapped[1].end - 11.1) < 1e-6);
 });
 
+
+test('createStreamResampler keeps exact timing across small chunks and removes aliasing', () => {
+  const run = (fromRate: number, toRate: number, hz: number, seconds: number) => {
+    const input = Float32Array.from({length: fromRate * seconds}, (_, i) =>
+      Math.sin((2 * Math.PI * hz * i) / fromRate),
+    );
+    const rs = createStreamResampler(fromRate, toRate);
+    const out: number[] = [];
+    for (let i = 0; i < input.length; i += 1024) out.push(...rs.push(input.subarray(i, i + 1024)));
+    out.push(...rs.flush());
+    return out;
+  };
+  for (const rate of [44100, 48000, 22050]) {
+    const out = run(rate, 16000, 440, 3);
+    assert.equal(out.length, 48000);
+    for (let i = 200; i < out.length - 200; i++) {
+      assert.ok(Math.abs(out[i] - Math.sin((2 * Math.PI * 440 * i) / 16000)) < 0.01);
+    }
+  }
+  const aliased = run(48000, 16000, 12000, 1).slice(200, -200);
+  assert.ok(Math.max(...aliased.map(Math.abs)) < 0.02);
+});

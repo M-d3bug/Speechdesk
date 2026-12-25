@@ -1,4 +1,4 @@
-import {Bell, BellOff, HardDrive, History, Moon, Sun, X} from 'lucide-react';
+import {Bell, BellOff, HardDrive, History, Moon, Settings, Sun, X} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppBrandIcon} from './components/AppBrandIcon';
 import {CacheManagerModal} from './components/CacheManagerModal';
@@ -9,6 +9,7 @@ import {ModelHeaderWordmark, ModelIcon} from './components/ModelMarks';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {ResultPanel} from './components/ResultPanel';
+import {SettingsModal} from './components/SettingsModal';
 import {useMediaRunner} from './hooks/useMediaRunner';
 import {decodeMediaToMono} from './services/audioDecoder';
 import {
@@ -42,6 +43,7 @@ import type {
 import {
   cutFillersFromPCM,
   encodeWavBlob,
+  TRANSCRIPT_FORMAT_META,
   exportTranscript,
   generateSampleSpeechWav,
   getActiveFillers,
@@ -64,7 +66,14 @@ import {
   type CompletionNotificationInput,
   buildCompletionNotification,
 } from './utils/notifications';
+import {defaultEngineFor} from './utils/modelGuide';
 import {buildFileCacheKey} from './utils/routing';
+import {
+  type AppSettings,
+  limitThreads,
+  loadSettings,
+  saveSettings,
+} from './utils/settings';
 import {resolveShortcutAction} from './utils/shortcuts';
 import {
   type HistoryStack,
@@ -163,6 +172,8 @@ export default function App() {
   const [view, setView] = useState<'studio' | 'history'>('studio');
   const [storageMB, setStorageMB] = useState(0);
   const [cacheModalOpen, setCacheModalOpen] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(loadSettings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [notifyEnabled, setNotifyEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(NOTIFY_KEY);
@@ -182,11 +193,11 @@ export default function App() {
   const [mode, setMode] = useState<AppMode>('transcribe');
 
   // Transcription options
-  const [engine, setEngine] = useState<EngineChoice>('whisper');
-  const [whisperSize, setWhisperSize] = useState<WhisperSize>('base');
-  const [whisperLanguage, setWhisperLanguage] = useState<string>('auto');
+  const [engine, setEngine] = useState<EngineChoice>('voz');
+  const [whisperSize, setWhisperSize] = useState<WhisperSize>(settings.whisperSize);
+  const [whisperLanguage, setWhisperLanguage] = useState<string>(settings.whisperLanguage);
   const [timestampGranularity, setTimestampGranularity] =
-    useState<TimestampGranularity>('segment');
+    useState<TimestampGranularity>(settings.timestampGranularity);
 
   // Standalone utility options
   const [lufsPreset, setLufsPreset] = useState<LufsPreset>('spotify');
@@ -223,6 +234,7 @@ export default function App() {
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const prevAudioUrlRef = useRef<string | null>(null);
   const prevOriginalUrlRef = useRef<string | null>(null);
+  const previewSourcesRef = useRef<Array<Blob | null>>([null, null]);
   const pendingAbRestoreRef = useRef<{time: number; play: boolean} | null>(null);
   const uhmPcmCacheRef = useRef<Map<string, Float32Array>>(new Map());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -318,12 +330,27 @@ export default function App() {
   useEffect(() => {
     detectDeviceProfile().then((p) => {
       setProfile(p);
-      if (!p.lowMemory) {
-        setEngine('voz');
-      }
+      const saved = loadSettings().engine;
+      setEngine(saved === 'auto' ? defaultEngineFor(p) : saved);
     });
     refreshStorageAndHistory();
   }, [refreshStorageAndHistory]);
+
+  const runProfile = useMemo(
+    () => ({...profile, threads: limitThreads(profile.threads, settings.batterySaver)}),
+    [profile, settings.batterySaver],
+  );
+
+  const handleChangeSettings = (patch: Partial<AppSettings>) => {
+    const next = {...settings, ...patch};
+    setSettings(next);
+    saveSettings(next);
+    // New defaults also apply to the options on screen
+    if (patch.engine) setEngine(patch.engine === 'auto' ? defaultEngineFor(profile) : patch.engine);
+    if (patch.whisperSize) setWhisperSize(patch.whisperSize);
+    if (patch.whisperLanguage) setWhisperLanguage(patch.whisperLanguage);
+    if (patch.timestampGranularity) setTimestampGranularity(patch.timestampGranularity);
+  };
 
   const headerRef = useRef<HTMLElement | null>(null);
 
@@ -351,6 +378,11 @@ export default function App() {
 
   const updateAudioPreview = useCallback(
     (source?: Blob | File | null, originalSource?: Blob | File | null) => {
+      // Same media as before: keep the player as it is instead of reloading and decoding the file again.
+      const nextOriginal = originalSource && originalSource !== source ? originalSource : null;
+      const [prevSource, prevOriginal] = previewSourcesRef.current;
+      if (source && source === prevSource && nextOriginal === prevOriginal) return;
+      previewSourcesRef.current = [source ?? null, nextOriginal];
       if (prevAudioUrlRef.current) {
         URL.revokeObjectURL(prevAudioUrlRef.current);
         prevAudioUrlRef.current = null;
@@ -438,7 +470,8 @@ export default function App() {
     uhmBias,
     minSpeakerShare,
     selectedPresetId,
-    profile,
+    profile: runProfile,
+    settings,
     userPinnedRef,
     setResult,
     setActiveQueueId,
@@ -446,6 +479,10 @@ export default function App() {
     refreshStorageAndHistory,
     onJobComplete: handleJobComplete,
   });
+
+  useEffect(() => {
+    if (!isRunning && !settings.keepModelLoaded) disposeWarmWorkers();
+  }, [isRunning, settings.keepModelLoaded]);
 
   const handleSwitchAbTrack = (nextTrack: 'original' | 'processed') => {
     if (nextTrack === abTrack || !originalAudioUrl || !audioUrl) return;
@@ -877,9 +914,9 @@ export default function App() {
         e.preventDefault();
         if (result.words.length > 0) {
           downloadText(
-            `${result.fileName}.srt`,
-            exportTranscript(result, 'srt', subtitleWrap),
-            'application/x-subrip;charset=utf-8',
+            `${result.fileName}.${settings.exportFormat}`,
+            exportTranscript(result, settings.exportFormat, subtitleWrap),
+            TRANSCRIPT_FORMAT_META.find((m) => m.id === settings.exportFormat)?.mime,
           );
         } else if (result.outputWavBlob) {
           downloadBlob(`${result.fileName}.processed.wav`, result.outputWavBlob);
@@ -1146,7 +1183,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)] transition-colors duration-150">
       <header ref={headerRef} className="sticky top-0 z-30 bg-[var(--canvas)]/95 backdrop-blur-sm border-b border-[var(--border)]">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-[1440px] mx-auto px-3 min-[400px]:px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
           <a
             href="#studio"
             onClick={(e) => {
@@ -1156,7 +1193,7 @@ export default function App() {
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
           >
             <AppBrandIcon className="w-8 h-8" />
-            <span className="font-display text-sm sm:text-base font-semibold tracking-tight text-[var(--ink)]">
+            <span className="max-[349px]:sr-only font-display text-sm sm:text-base font-semibold tracking-tight text-[var(--ink)]">
               Speechdesk
             </span>
           </a>
@@ -1165,7 +1202,7 @@ export default function App() {
             {renderToolNavButtons(false)}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {isRunning && (
               <div
                 role="region"
@@ -1248,11 +1285,21 @@ export default function App() {
               type="button"
               onClick={() => setCacheModalOpen(true)}
               aria-label={`Manage cached models (${storageMB} MB)`}
-              className="swiss-btn h-9 px-2.5 sm:px-3 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink)] bg-transparent hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded whitespace-nowrap shrink-0 font-mono-nums cursor-pointer"
+              className="swiss-btn h-9 min-w-9 px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[var(--ink)] bg-transparent hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded whitespace-nowrap shrink-0 font-mono-nums cursor-pointer"
             >
               <HardDrive className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
-              <span className="hidden sm:inline">Cache ·</span>
-              {storageMB} MB
+              <span className="hidden sm:inline lg:max-xl:hidden">Cache ·</span>
+              <span className="hidden min-[440px]:inline">{storageMB} MB</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Settings"
+              title="Settings"
+              className="swiss-btn w-9 h-9 inline-flex items-center justify-center rounded border border-[var(--border-strong)] bg-transparent hover:bg-[var(--surface-hover)] text-[var(--ink)] shrink-0 cursor-pointer"
+            >
+              <Settings className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -1313,7 +1360,7 @@ export default function App() {
         {view !== 'history' && (
           <ErrorBoundary scope="controls">
             <ControlPanel
-              profile={profile}
+              profile={runProfile}
             queue={queue}
             batchSummary={batchSummary}
             singleItem={singleItem}
@@ -1429,6 +1476,7 @@ export default function App() {
                     result={result}
                     currentTimeSec={currentTimeSec}
                     canContinueAudio={canContinueAudio}
+                    exportFormat={settings.exportFormat}
                     subtitleWrap={subtitleWrap}
                     onChangeSubtitleWrap={setSubtitleWrap}
                     canUndo={canUndo}
@@ -1480,6 +1528,15 @@ export default function App() {
         onClose={() => setCacheModalOpen(false)}
         onCacheChanged={refreshStorageAndHistory}
         onClearAll={handleClearAllCache}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        subtitleWrap={subtitleWrap}
+        onChange={handleChangeSettings}
+        onChangeSubtitleWrap={setSubtitleWrap}
+        onClose={() => setSettingsOpen(false)}
       />
 
       <OfflineIndicator />

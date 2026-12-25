@@ -1,15 +1,17 @@
 import type {DeviceProfile} from '../types';
 import {computeWorkerThreads, deriveDeviceProfile} from '../utils/routing';
 
+export function isMobileDevice(): boolean {
+  const nav = navigator as unknown as {userAgentData?: {mobile?: boolean}; userAgent?: string};
+  return nav.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod/i.test(nav.userAgent ?? '');
+}
+
 export async function detectDeviceProfile(): Promise<DeviceProfile> {
   const nav = navigator as unknown as {
     deviceMemory?: number;
     hardwareConcurrency?: number;
-    userAgentData?: {mobile?: boolean};
-    userAgent?: string;
   };
-  const isMobile =
-    nav.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod/i.test(nav.userAgent ?? '');
+  const isMobile = isMobileDevice();
   const ramGB = nav.deviceMemory ?? (isMobile ? 4 : 8);
   let hasWebGPU = false;
   let hasWebGPUFp16 = false;

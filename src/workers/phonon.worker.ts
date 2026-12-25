@@ -13,8 +13,6 @@ import {
   remapWordsToPackedSegments,
 } from '../utils/melAndTdt';
 
-import {computeWorkerThreads} from '../utils/routing';
-
 const BASE = 'https://huggingface.co/enriqueag/phonon-2.5-onnx/resolve/main';
 
 type PhononMsg =
@@ -23,6 +21,7 @@ type PhononMsg =
       type?: 'run';
       samples: Float32Array;
       useWebGPU: boolean;
+      threads: number;
     };
 
 let cachedVocab: string[] | null = null;
@@ -87,16 +86,12 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     return;
   }
 
-  const {samples, useWebGPU} = e.data;
+  const {samples, useWebGPU, threads} = e.data;
 
   try {
     ort.env.wasm.simd = true;
     ort.env.wasm.proxy = false;
-    ort.env.wasm.numThreads = computeWorkerThreads(
-      navigator.hardwareConcurrency || 4,
-      Boolean(self.crossOriginIsolated),
-      8,
-    );
+    ort.env.wasm.numThreads = Math.min(threads, 8);
     ort.env.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
     if (ort.env.webgpu) {
       ort.env.webgpu.powerPreference = 'high-performance';
@@ -136,7 +131,8 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
         .split('\n')
         .map((l) => l.split(' ')[0]);
 
-      // Keep the tiny sequential LSTM decoder on 1 thread without disabling QDQ fusion.
+      // Keep the tiny sequential LSTM decoder on 1 thread. Disabling QDQ folds its int8 weights once at load
+      // instead of on every step: ~3.5x faster per step, same output (as the model card recommends).
       cachedDecoderSession = await ort.InferenceSession.create(decBuf, {
         executionProviders: ['wasm'],
         executionMode: 'sequential',
@@ -145,6 +141,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
         graphOptimizationLevel: 'all',
         enableCpuMemArena: true,
         enableMemPattern: true,
+        extra: {session: {disable_quant_qdq: '1'}},
       } as ort.InferenceSession.SessionOptions);
     }
 

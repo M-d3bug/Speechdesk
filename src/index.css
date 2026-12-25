@@ -377,3 +377,12 @@
     transition: none !important;
   }
 }
+
+/* iOS Safari zooms the whole page when a field with text under 16px gets focus */
+@supports (-webkit-touch-callout: none) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
