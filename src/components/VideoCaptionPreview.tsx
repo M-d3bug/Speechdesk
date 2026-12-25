@@ -30,7 +30,7 @@ export const VideoCaptionPreview: React.FC<VideoCaptionPreviewProps> = ({
   };
 
   return (
-    <div className="relative rounded-lg overflow-hidden bg-black aspect-video border border-[var(--border)]">
+    <div className="relative shrink-0 overflow-hidden bg-black aspect-video max-h-[42dvh] w-full">
       <video
         ref={mediaRef as React.RefObject<HTMLVideoElement | null>}
         src={src}
@@ -50,10 +50,10 @@ export const VideoCaptionPreview: React.FC<VideoCaptionPreviewProps> = ({
           <p
             dir="auto"
             aria-live="off"
-            className="max-w-[92%] px-3 py-1.5 rounded bg-black/82 text-[#F2F2EE] text-xs sm:text-[13px] font-medium leading-snug text-center backdrop-blur-[2px]"
+            className="max-w-[92%] px-3 py-1.5 rounded bg-black/85 text-white text-[15px] lg:text-[17px] font-medium leading-snug text-center"
           >
             {speakerLabel && (
-              <span className="text-[#E4573B] font-semibold mr-1.5">{speakerLabel}:</span>
+              <span className="font-semibold mr-1.5">{speakerLabel}:</span>
             )}
             {activeCaption}
           </p>

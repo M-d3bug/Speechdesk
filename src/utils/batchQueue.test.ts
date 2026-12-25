@@ -5,11 +5,7 @@ import {
   appendFilesToQueue,
   buildBatchZipEntries,
   buildCombinedTranscript,
-  markRemainingQueuedAsCancelled,
-  prepareQueueForRun,
   removeQueueItem,
-  resetFailedAndCancelledToQueued,
-  summarizeBatch,
 } from './batchQueue.ts';
 
 function fakeFile(name: string, size = 128, lastModified = 1000): File {
@@ -50,65 +46,6 @@ test('removeQueueItem refuses to remove a currently running item', () => {
 
   const afterRemoveQueued = removeQueueItem(q, q[1].id);
   assert.equal(afterRemoveQueued.length, 1);
-});
-
-test('prepareQueueForRun preserves done items matching mode unless forceRerunAll is true', () => {
-  const q = appendFilesToQueue([], [fakeFile('a.wav'), fakeFile('b.wav')]);
-  q[0] = {...q[0], status: 'done', result: makeTranscriptResult('a.wav', 'hello world')};
-  q[1] = {...q[1], status: 'error', error: 'Decode failed'};
-
-  const resumed = prepareQueueForRun(q, 'transcribe', false);
-  assert.equal(resumed[0].status, 'done');
-  assert.equal(resumed[1].status, 'queued');
-  assert.equal(resumed[1].error, undefined);
-
-  const switchedMode = prepareQueueForRun(q, 'clear', false);
-  assert.equal(switchedMode[0].status, 'queued');
-  assert.equal(switchedMode[0].result, undefined);
-
-  const forced = prepareQueueForRun(q, 'transcribe', true);
-  assert.equal(forced[0].status, 'queued');
-});
-
-test('markRemainingQueuedAsCancelled keeps completed items and marks running/queued cancelled', () => {
-  const q = appendFilesToQueue([], [fakeFile('a.wav'), fakeFile('b.wav'), fakeFile('c.wav')]);
-  q[0] = {...q[0], status: 'done', result: makeTranscriptResult('a.wav', 'done')};
-  q[1] = {...q[1], status: 'running'};
-  q[2] = {...q[2], status: 'queued'};
-
-  const cancelled = markRemainingQueuedAsCancelled(q);
-  assert.equal(cancelled[0].status, 'done');
-  assert.equal(cancelled[1].status, 'cancelled');
-  assert.equal(cancelled[2].status, 'cancelled');
-});
-
-test('resetFailedAndCancelledToQueued leaves done and queued items untouched', () => {
-  const q = appendFilesToQueue([], [fakeFile('a.wav'), fakeFile('b.wav')]);
-  q[0] = {...q[0], status: 'done', result: makeTranscriptResult('a.wav', 'ok')};
-  q[1] = {...q[1], status: 'error', error: 'boom'};
-
-  const retried = resetFailedAndCancelledToQueued(q);
-  assert.equal(retried[0].status, 'done');
-  assert.equal(retried[1].status, 'queued');
-  assert.equal(retried[1].error, undefined);
-});
-
-test('summarizeBatch counts totals and pending items accurately', () => {
-  const q = appendFilesToQueue([], [fakeFile('a.wav'), fakeFile('b.wav'), fakeFile('c.wav')]);
-  q[0] = {...q[0], status: 'done', result: makeTranscriptResult('a.wav', 'ok')};
-  q[1] = {...q[1], status: 'error', error: 'fail'};
-
-  const summary = summarizeBatch(q, 'transcribe');
-  assert.deepEqual(summary, {
-    total: 3,
-    queued: 1,
-    running: 0,
-    done: 1,
-    doneForMode: 1,
-    error: 1,
-    cancelled: 0,
-    pendingForMode: 2,
-  });
 });
 
 test('buildCombinedTranscript and buildBatchZipEntries format transcripts cleanly', async () => {

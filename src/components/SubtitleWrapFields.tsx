@@ -14,7 +14,7 @@ const NumberField: React.FC<{
 
   return (
     <label className="space-y-1">
-      <span className="block text-[11px] text-[var(--ink-secondary)]">{label}</span>
+      <span className="block text-sm text-sub">{label}</span>
       <input
         type="number"
         min={min}
@@ -33,7 +33,8 @@ const NumberField: React.FC<{
           setDraft(String(next));
           onChange(next);
         }}
-        className="w-full px-2 py-1 text-xs font-mono-nums bg-[var(--surface-muted)] border border-[var(--border-strong)] rounded text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+        inputMode="numeric"
+        className="field"
       />
     </label>
   );
@@ -43,9 +44,9 @@ export const SubtitleWrapFields: React.FC<{
   value: SubtitleWrapOptions;
   onChange: (wrap: SubtitleWrapOptions) => void;
 }> = ({value, onChange}) => (
-  <div className="grid grid-cols-2 gap-2">
+  <div className="grid grid-cols-2 gap-3">
     <NumberField
-      label="Chars / line"
+      label="Letters in a line"
       ariaLabel="Max characters per subtitle line"
       min={16}
       max={120}
@@ -53,7 +54,7 @@ export const SubtitleWrapFields: React.FC<{
       onChange={(maxCharsPerLine) => onChange({...value, maxCharsPerLine})}
     />
     <NumberField
-      label="Max lines"
+      label="Lines at once"
       ariaLabel="Max subtitle lines"
       min={1}
       max={4}

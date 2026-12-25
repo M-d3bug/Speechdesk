@@ -1,16 +1,20 @@
-import {Bell, BellOff, HardDrive, History, Moon, Settings, Sun, X} from 'lucide-react';
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {AppBrandIcon} from './components/AppBrandIcon';
-import {CacheManagerModal} from './components/CacheManagerModal';
-import {ControlPanel, type ToolMeta} from './components/ControlPanel';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
-import {HistoryPanel} from './components/HistoryPanel';
-import {ModelHeaderWordmark, ModelIcon} from './components/ModelMarks';
+import {HistoryScreen} from './components/HistoryScreen';
+import {HomeScreen} from './components/HomeScreen';
 import {OfflineIndicator} from './components/OfflineIndicator';
-import {PWAInstallButton} from './components/PWAInstallButton';
-import {ResultPanel} from './components/ResultPanel';
-import {SettingsModal} from './components/SettingsModal';
-import {useMediaRunner} from './hooks/useMediaRunner';
+import {Player} from './components/Player';
+import {describeOutcome, itemName} from './components/QueueText';
+import {SettingsScreen} from './components/SettingsScreen';
+import {SetupScreen} from './components/SetupScreen';
+import {ModelSheet, ToolsSheet} from './components/sheets';
+import {Sidebar} from './components/Sidebar';
+import {ToolResultScreen} from './components/ToolResultScreen';
+import {TranscriptScreen} from './components/TranscriptScreen';
+import {VideoCaptionPreview} from './components/VideoCaptionPreview';
+import {BatchDoneScreen, WorkingScreen} from './components/WorkScreens';
+import {useDurations} from './hooks/useDurations';
+import {useMediaRunner, type RunRequest} from './hooks/useMediaRunner';
 import {decodeMediaToMono} from './services/audioDecoder';
 import {
   clearAllCaches,
@@ -19,7 +23,7 @@ import {
   removeHistoryItem,
   saveResultToHistory,
 } from './services/cache';
-import {detectDeviceProfile} from './services/device';
+import {detectDeviceProfile, isMobileDevice} from './services/device';
 import {
   type BrowserNotificationPermission,
   getNotificationPermission,
@@ -32,11 +36,10 @@ import type {
   BatchQueueItem,
   DeviceProfile,
   EngineChoice,
-  LufsPreset,
   PipelineResult,
   SubtitleWrapOptions,
   TimestampGranularity,
-  UhmBias,
+  TranscriptFormat,
   WhisperSize,
   WordSpan,
 } from './types';
@@ -47,6 +50,7 @@ import {
   exportTranscript,
   generateSampleSpeechWav,
   getActiveFillers,
+  groupWordsIntoLines,
 } from './utils/audioMath';
 import {
   appendFilesToQueue,
@@ -54,20 +58,18 @@ import {
   buildCombinedTranscript,
   chainQueueToNextStep,
   createQueueItem,
-  deriveChainedFileName,
   moveQueueItem,
   removeQueueItem,
-  resetFailedAndCancelledToQueued,
   resetQueueToOriginals,
   setQueueItemLanguage,
-  summarizeBatch,
 } from './utils/batchQueue';
 import {
   type CompletionNotificationInput,
   buildCompletionNotification,
 } from './utils/notifications';
+import {plural} from './utils/format';
 import {defaultEngineFor} from './utils/modelGuide';
-import {buildFileCacheKey} from './utils/routing';
+import {buildFileCacheKey, normalizeWhisperLanguage} from './utils/routing';
 import {
   type AppSettings,
   limitThreads,
@@ -78,14 +80,14 @@ import {resolveShortcutAction} from './utils/shortcuts';
 import {
   type HistoryStack,
   createHistory,
+  formatSpeakerLabel,
   pushHistory,
   redoHistory,
   undoHistory,
 } from './utils/transcriptEdit';
-import {getWorkflowPresetById} from './utils/workflows';
+import {buildTranscribeSteps} from './utils/workflows';
 import {buildStoreZipBlob} from './utils/zipExport';
 
-const ENHANCE_TIP_KEY = 'lms_hide_enhance_tip_v1';
 const THEME_KEY = 'lms_theme_v1';
 const WRAP_KEY = 'lms_subtitle_wrap_v1';
 const NOTIFY_KEY = 'speechdesk_notify_v1';
@@ -93,41 +95,10 @@ const VIDEO_EXT_RE = /\.(mp4|webm|mov|mkv|m4v|avi)$/i;
 
 const DEFAULT_WRAP: SubtitleWrapOptions = {maxCharsPerLine: 42, maxLines: 2};
 
-const TRANSCRIBE_TOOL: ToolMeta = {
-  id: 'transcribe',
-  label: 'Transcribe',
-  shortLabel: 'Transcribe',
-  description: 'Speech to timestamped text.',
-};
+/** 'work' covers setting up, running and finishing the current recordings. */
+type Screen = 'home' | 'work' | 'result' | 'history' | 'settings';
 
-const STANDALONE_UTILITIES: ToolMeta[] = [
-  {
-    id: 'clear',
-    label: 'Clean Audio',
-    shortLabel: 'Clear',
-    description: 'Denoise and normalize at 48 kHz.',
-  },
-  {
-    id: 'uhm',
-    label: 'Detect Fillers',
-    shortLabel: 'Uhm',
-    description: 'Detect and cut hesitation fillers.',
-  },
-  {
-    id: 'who',
-    label: 'Diarize Speakers',
-    shortLabel: 'Who',
-    description: 'Detect speaker turns and timestamps.',
-  },
-  {
-    id: 'ear',
-    label: 'Identify Language',
-    shortLabel: 'Ear',
-    description: 'Identify spoken language from audio.',
-  },
-];
-
-const ALL_TOOLS = [TRANSCRIBE_TOOL, ...STANDALONE_UTILITIES];
+const fileKey = (file: File) => buildFileCacheKey(file.name, file.size, file.lastModified);
 
 function isVideoFile(file: File | null | undefined): boolean {
   if (!file) return false;
@@ -169,11 +140,10 @@ export default function App() {
     return DEFAULT_WRAP;
   });
 
-  const [view, setView] = useState<'studio' | 'history'>('studio');
+  const [screen, setScreen] = useState<Screen>('home');
+  const [sheet, setSheet] = useState<'model' | 'tools' | null>(null);
   const [storageMB, setStorageMB] = useState(0);
-  const [cacheModalOpen, setCacheModalOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [notifyEnabled, setNotifyEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(NOTIFY_KEY);
@@ -188,29 +158,17 @@ export default function App() {
   );
 
   const [queue, setQueue] = useState<BatchQueueItem[]>([]);
-  const [activeQueueId, setActiveQueueId] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [mode, setMode] = useState<AppMode>('transcribe');
 
-  // Transcription options
+  // Options for the next transcripts. They start from the saved settings.
   const [engine, setEngine] = useState<EngineChoice>('voz');
   const [whisperSize, setWhisperSize] = useState<WhisperSize>(settings.whisperSize);
   const [whisperLanguage, setWhisperLanguage] = useState<string>(settings.whisperLanguage);
   const [timestampGranularity, setTimestampGranularity] =
     useState<TimestampGranularity>(settings.timestampGranularity);
-
-  // Standalone utility options
-  const [lufsPreset, setLufsPreset] = useState<LufsPreset>('spotify');
-  const [uhmBias, setUhmBias] = useState<UhmBias>('balanced');
-  const [minSpeakerShare, setMinSpeakerShare] = useState(0.05);
-  const [hideEnhanceTip, setHideEnhanceTip] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(ENHANCE_TIP_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [extras, setExtras] = useState<AppMode[]>([]);
+  const [runRequest, setRunRequest] = useState<RunRequest | null>(null);
+  const [lastSteps, setLastSteps] = useState<AppMode[]>(['transcribe']);
 
   // Result & media preview state
   const [result, setResult] = useState<PipelineResult | null>(null);
@@ -218,6 +176,7 @@ export default function App() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [originalAudioUrl, setOriginalAudioUrl] = useState<string | null>(null);
   const [abTrack, setAbTrack] = useState<'original' | 'processed'>('processed');
+  const [showVideo, setShowVideo] = useState(true);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [audioDurationSec, setAudioDurationSec] = useState(0);
 
@@ -237,11 +196,43 @@ export default function App() {
   const previewSourcesRef = useRef<Array<Blob | null>>([null, null]);
   const pendingAbRestoreRef = useRef<{time: number; play: boolean} | null>(null);
   const uhmPcmCacheRef = useRef<Map<string, Float32Array>>(new Map());
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const userPinnedRef = useRef(false);
+  const screenRef = useRef<Screen>('home');
+  const openWhenDoneRef = useRef<string | null>(null);
+  const uhmEditRef = useRef(0);
+  const resultIdRef = useRef<string | undefined>(undefined);
+  resultIdRef.current = result?.id;
+
+  // Screens are browser history entries, so the phone's own Back button steps through them instead of closing the app.
+  const showScreen = (next: Screen) => {
+    screenRef.current = next;
+    setScreen(next);
+    mediaRef.current?.pause();
+  };
+
+  const navigate = (next: Screen, replace = false) => {
+    if (next === screenRef.current) return;
+    if (replace) window.history.replaceState({screen: next}, '');
+    else window.history.pushState({screen: next}, '');
+    showScreen(next);
+  };
+
+  useEffect(() => {
+    window.history.replaceState({screen: 'home'}, '');
+    const onPopState = (e: PopStateEvent) => {
+      setSheet(null);
+      showScreen((e.state as {screen?: Screen} | null)?.screen ?? 'home');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const goBack = () => window.history.back();
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim());
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch {
@@ -256,10 +247,6 @@ export default function App() {
       // Ignore storage failures
     }
   }, [subtitleWrap]);
-
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
 
   useEffect(() => {
     try {
@@ -352,21 +339,6 @@ export default function App() {
     if (patch.timestampGranularity) setTimestampGranularity(patch.timestampGranularity);
   };
 
-  const headerRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const el = headerRef.current;
-    if (!el) return;
-    const sync = () => {
-      document.documentElement.style.setProperty('--header-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
-    };
-    sync();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(sync);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
   useEffect(() => {
     return () => {
       uhmPcmCacheRef.current.clear();
@@ -442,57 +414,78 @@ export default function App() {
     }
   }, [result?.id, result?.mode]);
 
-  const activeTool = ALL_TOOLS.find((t) => t.id === mode) ?? TRANSCRIBE_TOOL;
+  const openResult = (res: PipelineResult, source?: BatchQueueItem, replace = false) => {
+    setResult(res);
+    // Cut times belong to the audio the ums were found in, which earlier steps may already have shortened.
+    const original = res.mode === 'uhm' ? source?.file : (source?.originalFile ?? source?.file);
+    updateAudioPreview(res.outputWavBlob ?? source?.file, original);
+    navigate('result', replace);
+  };
 
-  const {
-    isRunning,
-    activeRunLabel,
-    statusText,
-    setStatusText,
-    progressPct,
-    setProgressPct,
-    errorText,
-    setErrorText,
-    handleRun,
-    handleCancel,
-  } = useMediaRunner({
+  const openItem = (item: BatchQueueItem, replace = false) => {
+    if (item.result) openResult(item.result, item, replace);
+  };
+
+  const {isRunning: isWorking, handleRun, handleCancel} = useMediaRunner({
     queue,
     setQueue,
-    mode,
-    activeToolLabel: activeTool.label,
     engine,
-    setEngine,
     whisperSize,
     whisperLanguage,
-    setWhisperLanguage,
     timestampGranularity,
-    lufsPreset,
-    uhmBias,
-    minSpeakerShare,
-    selectedPresetId,
     profile: runProfile,
     settings,
-    userPinnedRef,
-    setResult,
-    setActiveQueueId,
-    updateAudioPreview,
+    onItemDone: (item) => {
+      // A batch stays on its list; a single recording opens by itself, unless the person went elsewhere.
+      if (screenRef.current !== 'work') return;
+      if (queue.length === 1 || openWhenDoneRef.current === item.id) openItem(item, true);
+    },
     refreshStorageAndHistory,
     onJobComplete: handleJobComplete,
   });
+  const isRunning = isWorking || runRequest !== null;
 
   useEffect(() => {
     if (!isRunning && !settings.keepModelLoaded) disposeWarmWorkers();
   }, [isRunning, settings.keepModelLoaded]);
 
-  const handleSwitchAbTrack = (nextTrack: 'original' | 'processed') => {
-    if (nextTrack === abTrack || !originalAudioUrl || !audioUrl) return;
-    const el = mediaRef.current;
-    if (el) {
-      pendingAbRestoreRef.current = {
-        time: Number.isFinite(el.currentTime) ? el.currentTime : 0,
-        play: !el.paused,
-      };
+  // Runs after the queue and options set together with the request have been applied.
+  useEffect(() => {
+    if (!runRequest) return;
+    setRunRequest(null);
+    void handleRun(runRequest);
+  }, [runRequest]);
+
+  const startRun = (request: RunRequest) => {
+    if (notifyEnabled && getNotificationPermission() === 'default') {
+      void requestNotificationPermission().then((nextPerm) => {
+        setNotifyPermission(nextPerm);
+        setNotifyEnabled(nextPerm === 'granted');
+      });
     }
+    openWhenDoneRef.current = null;
+    setLastSteps(request.steps);
+    setRunRequest(request);
+    navigate('work');
+  };
+
+  const pendingIds = () => {
+    const pending = queue.filter((it) => it.status !== 'done');
+    return (pending.length > 0 ? pending : queue).map((it) => it.id);
+  };
+
+  const handleTranscribe = () => {
+    const findLanguage = engine === 'whisper' && whisperLanguage === 'auto';
+    startRun({
+      ids: pendingIds(),
+      steps: buildTranscribeSteps(extras.filter((step) => step !== 'ear' || findLanguage)),
+    });
+  };
+
+  const switchTrack = (nextTrack: 'original' | 'processed', restore?: {time: number; play: boolean}) => {
+    const el = mediaRef.current;
+    if (!el || !originalAudioUrl) return;
+    pendingAbRestoreRef.current = restore ?? {time: el.currentTime, play: !el.paused};
     setAbTrack(nextTrack);
   };
 
@@ -523,147 +516,46 @@ export default function App() {
   }, [abTrack]);
 
   const handleAddFiles = (incoming: File[]) => {
-    if (incoming.length === 0) return;
-    setQueue((prev) => {
-      const next = appendFilesToQueue(prev, incoming);
-      if (prev.length === 0 && next.length === 1) {
-        setActiveQueueId(next[0].id);
-        setResult(null);
-        updateAudioPreview(next[0].file);
-      } else if (prev.length === 0 && next.length > 1) {
-        setActiveQueueId(null);
-        setResult(null);
-        updateAudioPreview(null);
-      }
-      return next;
-    });
-    setErrorText('');
-    setStatusText('');
-    setProgressPct(null);
+    if (incoming.length === 0 || isRunning) return;
+    // Away from the current work, recordings that are all finished make room for the new ones.
+    const startFresh = screen !== 'work' && queue.every((it) => it.status === 'done');
+    if (startFresh) uhmPcmCacheRef.current.clear();
+    setQueue((prev) => appendFilesToQueue(startFresh ? [] : prev, incoming));
+    navigate('work');
   };
 
   const handleReplaceSingleFile = (nextFiles: File[]) => {
-    if (nextFiles.length === 0) return;
     uhmPcmCacheRef.current.clear();
-    const nextQueue = nextFiles.map((f) => createQueueItem(f));
-    setQueue(nextQueue);
-    setActiveQueueId(nextQueue.length === 1 ? nextQueue[0].id : null);
-    setResult(null);
-    setErrorText('');
-    setStatusText('');
-    setProgressPct(null);
-    updateAudioPreview(nextQueue.length === 1 ? nextQueue[0].file : null);
+    setQueue(nextFiles.map((f) => createQueueItem(f)));
   };
 
   const handleRemoveQueueItem = (id: string) => {
-    setQueue((prev) => {
-      const removed = prev.find((item) => item.id === id);
-      if (removed) {
-        const src = removed.originalFile ?? removed.file;
-        uhmPcmCacheRef.current.delete(buildFileCacheKey(src.name, src.size, src.lastModified));
-      }
-      const next = removeQueueItem(prev, id);
-      if (next.length === 0) {
-        uhmPcmCacheRef.current.clear();
-        setActiveQueueId(null);
-        setResult(null);
-        updateAudioPreview(null);
-        if (fileInputRef.current) fileInputRef.current.value = '';
-      } else if (activeQueueId === id) {
-        const fallback = next.find((item) => Boolean(item.result)) ?? null;
-        if (fallback?.result) {
-          setActiveQueueId(fallback.id);
-          setResult(fallback.result);
-          updateAudioPreview(
-            fallback.result.outputWavBlob ?? fallback.file,
-            fallback.result.outputWavBlob
-              ? fallback.originalFile ?? fallback.file
-              : fallback.originalFile,
-          );
-        } else if (next.length === 1) {
-          setActiveQueueId(next[0].id);
-          setResult(null);
-          updateAudioPreview(next[0].file, next[0].originalFile);
-        } else {
-          setActiveQueueId(null);
-          setResult(null);
-          updateAudioPreview(null);
-        }
-      }
-      return next;
-    });
-    setErrorText('');
+    const removed = queue.find((item) => item.id === id);
+    if (removed) uhmPcmCacheRef.current.delete(fileKey(removed.originalFile ?? removed.file));
+    setQueue((prev) => removeQueueItem(prev, id));
   };
 
   const handleClearQueue = () => {
     uhmPcmCacheRef.current.clear();
     setQueue([]);
-    setActiveQueueId(null);
-    setResult(null);
-    setErrorText('');
-    setStatusText('');
-    setProgressPct(null);
-    updateAudioPreview(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    navigate('home');
   };
 
   const handleLoadSample = () => {
     const wav = generateSampleSpeechWav(2, 16000);
-    const sampleFile = new File([wav], 'sample-speech-2s.wav', {type: 'audio/wav'});
-    handleAddFiles([sampleFile]);
+    handleAddFiles([new File([wav], 'sample-speech-2s.wav', {type: 'audio/wav'})]);
   };
 
-  const handleSelectQueueItem = (id: string) => {
-    const target = queue.find((item) => item.id === id);
-    if (!target?.result) return;
-    userPinnedRef.current = true;
-    setActiveQueueId(target.id);
-    setResult(target.result);
-    setMode(target.result.mode);
-    setView('studio');
-    setErrorText('');
-    updateAudioPreview(
-      target.result.outputWavBlob ?? target.file,
-      target.result.outputWavBlob ? target.originalFile ?? target.file : target.originalFile,
-    );
+  const handleOpenItemById = (id: string) => {
+    const item = queue.find((it) => it.id === id);
+    if (item) openItem(item);
   };
 
-  const handleReorderQueue = (fromIndex: number, toIndex: number) => {
-    setQueue((prev) => moveQueueItem(prev, fromIndex, toIndex));
-  };
+  const findSourceItem = (res: PipelineResult) =>
+    queue.find((it) => it.result?.id === res.id) ??
+    queue.find((it) => res.id.startsWith(fileKey(it.file)));
 
-  const handleChangeItemLanguage = (id: string, language: string) => {
-    setQueue((prev) => setQueueItemLanguage(prev, id, language));
-  };
-
-  const handleRetryFailed = () => {
-    setQueue((prev) => resetFailedAndCancelledToQueued(prev));
-    setErrorText('');
-    setStatusText('');
-  };
-
-  const handleOpenHistory = (item: PipelineResult) => {
-    setResult(item);
-    setActiveQueueId(null);
-    setMode(item.mode);
-    setView('studio');
-    setErrorText('');
-    setStatusText('');
-    setProgressPct(null);
-    const matchingQueueItem = queue.find((q) =>
-      item.id.startsWith(buildFileCacheKey(q.file.name, q.file.size, q.file.lastModified)),
-    );
-    if (matchingQueueItem) {
-      updateAudioPreview(
-        item.outputWavBlob ?? matchingQueueItem.file,
-        matchingQueueItem.originalFile ?? matchingQueueItem.file,
-      );
-    } else if (item.outputWavBlob) {
-      updateAudioPreview(item.outputWavBlob);
-    } else {
-      updateAudioPreview(null);
-    }
-  };
+  const handleOpenHistory = (item: PipelineResult) => openResult(item, findSourceItem(item));
 
   const handleDeleteHistory = async (id: string) => {
     await removeHistoryItem(id);
@@ -671,14 +563,11 @@ export default function App() {
     await refreshStorageAndHistory();
   };
 
-  const handleClearAllCache = async () => {
+  const handleDeleteEverything = async () => {
     uhmPcmCacheRef.current.clear();
     disposeWarmWorkers();
     await clearAllCaches();
     setResult(null);
-    setStatusText('Cache cleared');
-    setProgressPct(null);
-    await refreshStorageAndHistory();
   };
 
   const downloadBlob = (filename: string, blob: Blob) => {
@@ -693,30 +582,28 @@ export default function App() {
     downloadBlob(filename, new Blob([content], {type: mime}));
   };
 
+  const exportResult = (format: TranscriptFormat) => {
+    if (!result) return;
+    downloadText(
+      `${result.fileName}.${format}`,
+      exportTranscript(result, format, subtitleWrap),
+      TRANSCRIPT_FORMAT_META.find((m) => m.id === format)?.mime,
+    );
+  };
+
+  const saveResultAudio = () => {
+    if (result?.outputWavBlob) downloadBlob(`${result.fileName}.processed.wav`, result.outputWavBlob);
+  };
+
   const doneResults = useMemo(
-    () =>
-      queue
-        .filter(
-          (item): item is BatchQueueItem & {result: PipelineResult} =>
-            item.status === 'done' && Boolean(item.result),
-        )
-        .map((item) => item.result),
+    () => queue.flatMap((item) => (item.status === 'done' && item.result ? [item.result] : [])),
     [queue],
   );
 
-  const combinedTranscript = useMemo(() => buildCombinedTranscript(doneResults), [doneResults]);
-
-  const handleDownloadCombinedTxt = () => {
-    if (!combinedTranscript) return;
-    downloadText('batch-transcripts.txt', combinedTranscript);
-  };
-
   const handleDownloadBatchZip = async () => {
-    if (doneResults.length === 0) return;
     const entries = await buildBatchZipEntries(doneResults);
     if (entries.length === 0) return;
-    const zipBlob = buildStoreZipBlob(entries);
-    downloadBlob(`local-media-batch-${mode}.zip`, zipBlob);
+    downloadBlob(`speechdesk-batch-${lastSteps.at(-1)}.zip`, buildStoreZipBlob(entries));
   };
 
   const handleSeek = (sec: number) => {
@@ -726,14 +613,24 @@ export default function App() {
     mediaRef.current.play().catch(() => {});
   };
 
-  const commitWords = (nextWords: WordSpan[]) => {
-    if (!result) return;
-    const updated: PipelineResult = {...result, words: nextWords};
-    setResult(updated);
+  /** Cut times belong to the original recording, so hearing one means switching to it. */
+  const handleHearOriginal = (sec: number) => {
+    const from = Math.max(0, sec - 1);
+    if (originalAudioUrl && abTrack === 'processed') switchTrack('original', {time: from, play: true});
+    else handleSeek(from);
+  };
+
+  const commitResult = (updated: PipelineResult) => {
+    // An edit can finish after the person has opened something else
+    setResult((prev) => (prev?.id === updated.id ? updated : prev));
     setQueue((prev) =>
       prev.map((it) => (it.result?.id === updated.id ? {...it, result: updated} : it)),
     );
     saveResultToHistory(updated).catch(() => {});
+  };
+
+  const commitWords = (nextWords: WordSpan[]) => {
+    if (result) commitResult({...result, words: nextWords});
   };
 
   const handleUpdateWords = (nextWords: WordSpan[]) => {
@@ -746,13 +643,7 @@ export default function App() {
   };
 
   const handleUpdateSpeakerNames = (nextNames: Record<number, string>) => {
-    if (!result) return;
-    const updated: PipelineResult = {...result, speakerNames: nextNames};
-    setResult(updated);
-    setQueue((prev) =>
-      prev.map((it) => (it.result?.id === updated.id ? {...it, result: updated} : it)),
-    );
-    saveResultToHistory(updated).catch(() => {});
+    if (result) commitResult({...result, speakerNames: nextNames});
   };
 
   const applyUhmExclusions = async (nextExcluded: number[], recordHistory = true) => {
@@ -767,47 +658,23 @@ export default function App() {
         return {resultId: result.id, stack: pushHistory(base, normalized)};
       });
     }
+    // Show the tick at once; the audio follows when it has been cut again.
+    commitResult({...result, excludedFillerIndices: normalized});
 
-    const matchingItem =
-      queue.find((q) => q.result?.id === result.id) ??
-      queue.find((q) =>
-        result.id.startsWith(
-          buildFileCacheKey(q.file.name, q.file.size, q.file.lastModified),
-        ),
-      ) ??
-      (activeQueueId ? queue.find((q) => q.id === activeQueueId) ?? null : null);
-
-    let nextWav = result.outputWavBlob;
-    const sourceFile = matchingItem?.originalFile ?? matchingItem?.file ?? null;
-
-    if (sourceFile) {
-      const cacheKey = buildFileCacheKey(
-        sourceFile.name,
-        sourceFile.size,
-        sourceFile.lastModified,
-      );
-      let pcm = uhmPcmCacheRef.current.get(cacheKey);
-      if (!pcm) {
-        const decoded = await decodeMediaToMono(sourceFile, 16000);
-        pcm = decoded.samples;
-        uhmPcmCacheRef.current.set(cacheKey, pcm);
-      }
-      const activeFillers = getActiveFillers(result.fillers, normalized);
-      const cutPcm = cutFillersFromPCM(pcm, 16000, activeFillers);
-      nextWav = encodeWavBlob(cutPcm, 16000);
-      updateAudioPreview(nextWav, sourceFile);
+    const source = findSourceItem(result);
+    if (!source) return;
+    const latest = ++uhmEditRef.current;
+    const cacheKey = fileKey(source.file);
+    let pcm = uhmPcmCacheRef.current.get(cacheKey);
+    if (!pcm) {
+      pcm = (await decodeMediaToMono(source.file, 16000)).samples;
+      uhmPcmCacheRef.current.set(cacheKey, pcm);
     }
-
-    const updated: PipelineResult = {
-      ...result,
-      excludedFillerIndices: normalized,
-      outputWavBlob: nextWav,
-    };
-    setResult(updated);
-    setQueue((prev) =>
-      prev.map((it) => (it.result?.id === updated.id ? {...it, result: updated} : it)),
-    );
-    saveResultToHistory(updated).catch(() => {});
+    if (latest !== uhmEditRef.current) return;
+    const cutPcm = cutFillersFromPCM(pcm, 16000, getActiveFillers(result.fillers, normalized));
+    const nextWav = encodeWavBlob(cutPcm, 16000);
+    if (resultIdRef.current === result.id) updateAudioPreview(nextWav, source.file);
+    commitResult({...result, excludedFillerIndices: normalized, outputWavBlob: nextWav});
   };
 
   const handleToggleFiller = (index: number) => {
@@ -874,6 +741,7 @@ export default function App() {
 
   // Global keyboard shortcuts: Space play/pause, J/L ±5s, Cmd/Ctrl+E export, Cmd/Ctrl+Z/Shift+Z undo/redo
   useEffect(() => {
+    if (shown !== 'result' && shown !== 'setup') return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const action = resolveShortcutAction({
@@ -885,7 +753,7 @@ export default function App() {
         targetTagName: target?.tagName,
         isContentEditable: target?.isContentEditable,
       });
-      if (!action) return;
+      if (!action || (shown === 'setup' && ['undo', 'redo', 'export'].includes(action))) return;
 
       if (action === 'togglePlay') {
         const el = mediaRef.current;
@@ -912,634 +780,407 @@ export default function App() {
       } else if (action === 'export') {
         if (!result) return;
         e.preventDefault();
-        if (result.words.length > 0) {
-          downloadText(
-            `${result.fileName}.${settings.exportFormat}`,
-            exportTranscript(result, settings.exportFormat, subtitleWrap),
-            TRANSCRIPT_FORMAT_META.find((m) => m.id === settings.exportFormat)?.mime,
-          );
-        } else if (result.outputWavBlob) {
-          downloadBlob(`${result.fileName}.processed.wav`, result.outputWavBlob);
-        }
+        if (result.words.length > 0) exportResult(settings.exportFormat);
+        else saveResultAudio();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  const selectTool = (nextMode: AppMode) => {
-    setMode(nextMode);
-    setView('studio');
-    setErrorText('');
-  };
-
-  const dismissEnhanceTip = () => {
-    setHideEnhanceTip(true);
-    try {
-      localStorage.setItem(ENHANCE_TIP_KEY, '1');
-    } catch {
-      // Ignore storage failures
-    }
-  };
-
-  const handleContinueIn = (
-    nextMode: AppMode,
-    opts?: {useLanguage?: string; useSpeakerTurns?: boolean},
-  ) => {
-    if (!result) return;
-    const sourceItem =
-      queue.find((item) => item.id === activeQueueId) ??
-      (queue.length === 1 ? queue[0] : null);
-    if (!sourceItem) return;
-
-    const sourceMode = result.mode;
-    const hasProcessedAudio =
-      Boolean(result.outputWavBlob) && (sourceMode === 'clear' || sourceMode === 'uhm');
-    const nextFile = hasProcessedAudio
-      ? new File([result.outputWavBlob!], deriveChainedFileName(sourceItem.file.name, sourceMode), {
-          type: 'audio/wav',
-          lastModified: Date.now(),
-        })
-      : sourceItem.file;
-
-    const originalFile = sourceItem.originalFile ?? sourceItem.file;
-    const prevSteps = sourceItem.chainSteps ?? [];
-    const nextSteps =
-      prevSteps[prevSteps.length - 1] === sourceMode ? prevSteps : [...prevSteps, sourceMode];
-    const nextSpeakerTurns =
-      opts?.useSpeakerTurns && result.turns.length > 0
-        ? result.turns
-        : sourceItem.carriedSpeakerTurns;
-    const nextSpeakerNames =
-      opts?.useSpeakerTurns && result.speakerNames && Object.keys(result.speakerNames).length > 0
-        ? result.speakerNames
-        : sourceItem.carriedSpeakerNames;
-
+  /** Goes on with one finished recording: the result on screen becomes the input of the next tool. */
+  const handleContinueIn = (nextMode: AppMode) => {
+    const source = result && findSourceItem(result);
+    if (!result || !source) return;
     setQueue((prev) =>
-      prev.map((item) =>
-        item.id === sourceItem.id
-          ? {
-              ...item,
-              file: nextFile,
-              originalFile,
-              chainSteps: nextSteps,
-              carriedSpeakerTurns: nextSpeakerTurns,
-              carriedSpeakerNames: nextSpeakerNames,
-              status: 'queued',
-              statusText: 'Queued',
-              progressPct: null,
-              error: undefined,
-              result: undefined,
-            }
-          : item,
-      ),
+      prev.map((it) => (it.id === source.id ? chainItem({...it, result, status: 'done'}) : it)),
     );
+    const language = result.mode === 'ear' ? normalizeWhisperLanguage(result.language) : undefined;
+    if (nextMode === 'transcribe' && language) setEngine('whisper');
+    startRun({ids: [source.id], steps: [nextMode]});
+    openWhenDoneRef.current = source.id;
+  };
 
-    if (opts?.useLanguage) {
-      setEngine('whisper');
-      setWhisperLanguage(opts.useLanguage);
+  const handlePickTool = (nextMode: AppMode) => {
+    setSheet(null);
+    if (screen === 'result') {
+      handleContinueIn(nextMode);
+      return;
     }
-
-    setActiveQueueId(sourceItem.id);
-    setResult(null);
-    setMode(nextMode);
-    setView('studio');
-    setErrorText('');
-    setProgressPct(null);
-    updateAudioPreview(
-      nextFile,
-      hasProcessedAudio || Boolean(sourceItem.originalFile) ? originalFile : undefined,
-    );
-
-    const nextTool = ALL_TOOLS.find((t) => t.id === nextMode) ?? TRANSCRIBE_TOOL;
-    const notes: string[] = [];
-    if (hasProcessedAudio) notes.push('processed audio');
-    if (opts?.useSpeakerTurns && result.turns.length > 0) notes.push('speaker labels');
-    if (opts?.useLanguage) notes.push(`${opts.useLanguage.toUpperCase()} language`);
-    setStatusText(
-      notes.length > 0
-        ? `Ready for ${nextTool.label} (${notes.join(', ')})`
-        : `Ready for ${nextTool.label}`,
-    );
+    const finished = queue.every((it) => it.status !== 'queued') && queue.some((it) => it.result);
+    const ids = finished ? queue.map((it) => it.id) : pendingIds();
+    if (finished) {
+      setQueue((prev) => prev.map(chainItem));
+      if (nextMode === 'transcribe' && queue.some((it) => it.result?.mode === 'ear')) setEngine('whisper');
+    }
+    startRun({ids, steps: [nextMode]});
   };
 
-  const handleChainBatch = (nextMode: AppMode) => {
-    setQueue((prev) => chainQueueToNextStep(prev, mode));
-    setActiveQueueId(null);
-    setResult(null);
-    setMode(nextMode);
-    setView('studio');
-    setErrorText('');
-    setProgressPct(null);
-    updateAudioPreview(null);
-    const nextTool = ALL_TOOLS.find((t) => t.id === nextMode) ?? TRANSCRIBE_TOOL;
-    setStatusText(`Ready to run ${nextTool.label} on ${queue.length} file(s)`);
+  const handleStartOver = (id?: string) => {
+    setQueue((prev) => prev.map((it) => (!id || it.id === id ? resetQueueToOriginals([it])[0] : it)));
+    navigate('work');
   };
 
-  const handleResetToOriginal = () => {
-    setQueue((prev) => {
-      const next = resetQueueToOriginals(prev);
-      if (next.length === 1) {
-        setActiveQueueId(next[0].id);
-        updateAudioPreview(next[0].file);
-      } else {
-        setActiveQueueId(null);
-        updateAudioPreview(null);
+  const single = queue.length === 1 ? queue[0] : null;
+  const durationOf = useDurations(queue.map((it) => it.file));
+  const sourceItem = result ? findSourceItem(result) : undefined;
+  const isBatchDone = queue.length > 1 && queue.every((it) => it.status !== 'queued' && it.status !== 'running');
+
+  const shown =
+    screen === 'result' && !result
+      ? 'home'
+      : screen !== 'work'
+        ? screen
+        : queue.length === 0
+          ? 'home'
+          : isRunning
+            ? 'working'
+            : isBatchDone
+              ? 'batchDone'
+              : 'setup';
+
+  // A single recording can be listened to while choosing what to do with it.
+  const setupItem = shown === 'setup' ? single : null;
+  useEffect(() => {
+    if (setupItem) updateAudioPreview(setupItem.file, setupItem.originalFile);
+  }, [setupItem?.file]);
+
+  const playsOriginal = abTrack === 'original' && originalAudioUrl !== null;
+  const activeAudioSrc = playsOriginal ? originalAudioUrl : audioUrl;
+  const activeSource = previewSourcesRef.current[playsOriginal ? 1 : 0];
+  const hasVideo =
+    shown === 'result' &&
+    result?.mode === 'transcribe' &&
+    activeSource instanceof File &&
+    isVideoFile(activeSource);
+  const videoShown = hasVideo && showVideo;
+
+  const captionLines = useMemo(
+    () => (videoShown && result ? groupWordsIntoLines(result.words) : []),
+    [videoShown, result?.words],
+  );
+  const caption = captionLines.find(
+    (l) => currentTimeSec >= l.start && currentTimeSec < Math.max(l.start + 0.15, l.end + 0.2),
+  );
+
+  const mediaEvents = {
+    onLoadedMetadata: setAudioDurationSec,
+    onTimeUpdate: setCurrentTimeSec,
+    onSeeked: setCurrentTimeSec,
+  };
+
+  const player = (height: number) => (
+    <Player
+      // A new element takes over when the video is shown or hidden
+      key={videoShown ? 'video' : 'audio'}
+      source={activeSource}
+      mediaRef={mediaRef}
+      currentTimeSec={currentTimeSec}
+      durationSec={audioDurationSec}
+      height={height}
+      cuts={
+        shown === 'result' && result?.mode === 'uhm' && playsOriginal
+          ? getActiveFillers(result.fillers, result.excludedFillerIndices ?? [])
+          : undefined
       }
-      return next;
-    });
-    setResult(null);
-    setErrorText('');
-    setProgressPct(null);
-    setStatusText('Restored original file(s)');
-  };
-
-  const batchSummary = useMemo(() => summarizeBatch(queue, mode), [queue, mode]);
-  const singleItem = queue.length === 1 ? queue[0] : null;
-  const singleFile = singleItem ? singleItem.file : null;
-  const activeQueueItem = activeQueueId
-    ? queue.find((it) => it.id === activeQueueId) ?? null
-    : null;
-  const hasChainSteps = queue.some((it) => Boolean(it.chainSteps && it.chainSteps.length > 0));
-  const canContinueAudio = Boolean(result && (activeQueueItem || singleItem));
-  const activePreset = useMemo(
-    () => (mode === 'transcribe' ? getWorkflowPresetById(selectedPresetId) : null),
-    [mode, selectedPresetId],
-  );
-  const canStart = !isRunning && queue.length > 0;
-  const activeAudioSrc =
-    audioUrl ? (abTrack === 'original' && originalAudioUrl ? originalAudioUrl : audioUrl) : null;
-
-  const previewSourceItem = activeQueueItem ?? singleItem;
-  const showingProcessedWav =
-    abTrack === 'processed' && Boolean(result?.outputWavBlob);
-  const isVideoPreviewAvailable =
-    Boolean(activeAudioSrc) &&
-    !showingProcessedWav &&
-    isVideoFile(
-      abTrack === 'original'
-        ? previewSourceItem?.originalFile ?? previewSourceItem?.file
-        : previewSourceItem?.file,
-    );
-
-  let primaryCtaLabel: string;
-  if (isRunning) {
-    primaryCtaLabel = 'Running...';
-  } else if (activePreset) {
-    primaryCtaLabel =
-      queue.length > 1
-        ? `Run Pipeline (${queue.length} files)`
-        : `Run ${activePreset.label}`;
-  } else if (queue.length > 1) {
-    if (batchSummary.pendingForMode > 0 && batchSummary.doneForMode > 0) {
-      primaryCtaLabel = `Run Remaining (${batchSummary.pendingForMode})`;
-    } else if (batchSummary.pendingForMode === 0) {
-      primaryCtaLabel =
-        mode === 'transcribe'
-          ? `Re-transcribe All (${queue.length})`
-          : `Re-run All (${queue.length})`;
-    } else {
-      primaryCtaLabel =
-        mode === 'transcribe'
-          ? `Transcribe All (${queue.length})`
-          : `Run Utility (${queue.length})`;
-    }
-  } else {
-    primaryCtaLabel = mode === 'transcribe' ? 'Transcribe' : 'Run Utility';
-  }
-
-  const renderToolNavButtons = (compact = false) => (
-    <>
-      {ALL_TOOLS.map((tool) => {
-        const active = view === 'studio' && mode === tool.id;
-        return (
-          <button
-            key={tool.id}
-            type="button"
-            data-active={active ? 'true' : undefined}
-            aria-current={active ? 'page' : undefined}
-            title={tool.label}
-            onClick={() => selectTool(tool.id)}
-            className={`model-mark-btn relative flex flex-col items-center justify-center gap-1 rounded-md transition-colors whitespace-nowrap ${
-              compact ? 'px-1 py-1.5 flex-1 min-w-0' : 'px-3 py-1.5 min-w-[68px] shrink-0'
-            } ${
-              active
-                ? 'text-[var(--ink)] font-semibold'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
-            }`}
-          >
-            <ModelIcon
-              mode={tool.id}
-              className={`w-6 h-4 ${active ? 'text-[var(--accent)]' : 'text-current'}`}
-            />
-            <span className={`${compact ? 'text-[10px]' : 'text-[11px]'} leading-none`}>
-              {tool.shortLabel}
-            </span>
-            {active && (
-              <span
-                aria-hidden="true"
-                className="swiss-nav-indicator absolute bottom-0 left-2 right-2 h-[2px] bg-[var(--accent)]"
-              />
-            )}
-          </button>
-        );
-      })}
-
-      <span
-        aria-hidden="true"
-        className={`h-6 w-px bg-[var(--border)] shrink-0 ${compact ? 'mx-0.5' : 'mx-1'}`}
-      />
-
-      <button
-        type="button"
-        aria-current={view === 'history' ? 'page' : undefined}
-        onClick={() => setView('history')}
-        className={`swiss-btn relative flex flex-col items-center justify-center gap-1 rounded transition-colors whitespace-nowrap cursor-pointer ${
-          compact ? 'px-1 py-1.5 shrink-0' : 'px-3 py-1.5 min-w-[74px] shrink-0'
-        } ${
-          view === 'history'
-            ? 'text-[var(--ink)] font-semibold'
-            : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
-        }`}
-      >
-        <History
-          className={`w-4 h-4 ${view === 'history' ? 'text-[var(--accent)]' : 'text-current'}`}
-          strokeWidth={1.6}
-          aria-hidden="true"
-        />
-        <span className={`${compact ? 'text-[10px]' : 'text-[11px]'} leading-none tabular-nums`}>
-          History ({history.length})
-        </span>
-        {view === 'history' && (
-          <span
-            aria-hidden="true"
-            className="swiss-nav-indicator absolute bottom-0 left-2 right-2 h-[2px] bg-[var(--accent)]"
-          />
-        )}
-      </button>
-    </>
+      onSeek={handleSeek}
+    />
   );
 
-  return (
-    <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)] transition-colors duration-150">
-      <header ref={headerRef} className="sticky top-0 z-30 bg-[var(--canvas)]/95 backdrop-blur-sm border-b border-[var(--border)]">
-        <div className="max-w-[1440px] mx-auto px-3 min-[400px]:px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
-          <a
-            href="#studio"
-            onClick={(e) => {
-              e.preventDefault();
-              setView('studio');
-            }}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
-          >
-            <AppBrandIcon className="w-8 h-8" />
-            <span className="max-[349px]:sr-only font-display text-sm sm:text-base font-semibold tracking-tight text-[var(--ink)]">
-              Speechdesk
-            </span>
-          </a>
-
-          <nav aria-label="Tools" className="hidden lg:flex items-center gap-1">
-            {renderToolNavButtons(false)}
-          </nav>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {isRunning && (
-              <div
-                role="region"
-                aria-label="Active job progress"
-                className="hidden xl:flex items-center gap-2 px-2.5 py-1.5 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] text-xs font-mono-nums"
-              >
-                <span className="font-sans font-medium text-[var(--ink)] max-w-[130px] truncate">
-                  {activeRunLabel || 'Processing'}
-                </span>
-                {progressPct !== null && (
-                  <span className="text-[var(--accent)] font-semibold">{progressPct}%</span>
-                )}
-                <button
-                  type="button"
-                  onClick={handleCancel}
-                  aria-label="Cancel active job"
-                  className="p-0.5 text-[var(--ink-secondary)] hover:text-[var(--ink)] rounded cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </div>
-            )}
-
-            <PWAInstallButton />
-
-            {notifyPermission !== 'unsupported' && (() => {
-              const alertsActive = notifyEnabled && notifyPermission === 'granted';
-              return (
-                <button
-                  type="button"
-                  aria-pressed={alertsActive}
-                  disabled={notifyPermission === 'denied'}
-                  onClick={handleToggleNotifications}
-                  aria-label={
-                    notifyPermission === 'denied'
-                      ? 'System notifications blocked'
-                      : alertsActive
-                        ? 'Disable system notifications'
-                        : 'Enable system notifications'
-                  }
-                  title={
-                    notifyPermission === 'denied'
-                      ? 'Notifications blocked in browser settings'
-                      : alertsActive
-                        ? 'System notifications on'
-                        : notifyPermission === 'granted'
-                          ? 'System notifications off'
-                          : 'Enable system notifications'
-                  }
-                  className={`swiss-btn w-9 h-9 inline-flex items-center justify-center rounded border shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
-                    alertsActive
-                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--surface-hover)]'
-                      : 'border-[var(--border-strong)] bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
-                  }`}
-                >
-                  {alertsActive ? (
-                    <Bell className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
-                  ) : (
-                    <BellOff className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
-                  )}
-                </button>
-              );
-            })()}
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
-              className="swiss-btn w-9 h-9 inline-flex items-center justify-center rounded border border-[var(--border-strong)] bg-transparent hover:bg-[var(--surface-hover)] text-[var(--ink)] shrink-0 cursor-pointer"
-            >
-              {theme === 'dark' ? (
-                <Sun className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
-              ) : (
-                <Moon className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCacheModalOpen(true)}
-              aria-label={`Manage cached models (${storageMB} MB)`}
-              className="swiss-btn h-9 min-w-9 px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[var(--ink)] bg-transparent hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded whitespace-nowrap shrink-0 font-mono-nums cursor-pointer"
-            >
-              <HardDrive className="w-3.5 h-3.5 text-[var(--ink-muted)]" strokeWidth={1.6} aria-hidden="true" />
-              <span className="hidden sm:inline lg:max-xl:hidden">Cache ·</span>
-              <span className="hidden min-[440px]:inline">{storageMB} MB</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label="Settings"
-              title="Settings"
-              className="swiss-btn w-9 h-9 inline-flex items-center justify-center rounded border border-[var(--border-strong)] bg-transparent hover:bg-[var(--surface-hover)] text-[var(--ink)] shrink-0 cursor-pointer"
-            >
-              <Settings className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-
-        <nav
-          aria-label="Tools mobile"
-          className="lg:hidden border-t border-[var(--border)] bg-[var(--surface)] overflow-x-auto"
-        >
-          <div className="flex items-center justify-between gap-0.5 px-1.5 py-1 w-full">
-            {renderToolNavButtons(true)}
-          </div>
-        </nav>
-
-        {isRunning && (
-          <div className="border-t border-[var(--border)] bg-[var(--surface-muted)]">
-            <div className="xl:hidden max-w-[1440px] mx-auto px-4 sm:px-6 py-1.5 flex items-center justify-between gap-3">
-              <div className="min-w-0 flex items-center gap-2 text-xs font-mono-nums">
-                <span className="font-sans font-medium text-[var(--ink)] shrink-0">
-                  {activeRunLabel || 'Processing'}
-                </span>
-                {statusText && (
-                  <span className="text-[var(--ink-muted)] truncate">{statusText}</span>
-                )}
-                {progressPct !== null && (
-                  <span className="text-[var(--accent)] font-semibold shrink-0">
-                    {progressPct}%
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={handleCancel}
-                className="px-2 py-0.5 text-xs font-medium text-[var(--ink)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded whitespace-nowrap shrink-0"
-              >
-                Cancel
-              </button>
-            </div>
-            {progressPct !== null && (
-              <div className="w-full h-[2px] bg-[var(--border)]">
-                <div
-                  className="h-full bg-[var(--accent)] transition-all duration-200"
-                  style={{width: `${Math.max(3, Math.min(100, progressPct))}%`}}
-                />
-              </div>
-            )}
-          </div>
-        )}
-      </header>
-
-      <main
-        id="studio"
-        className={
-          view === 'history'
-            ? 'max-w-4xl mx-auto px-4 sm:px-6 py-6'
-            : 'max-w-[1440px] mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-[minmax(340px,36%)_1fr] gap-6 lg:gap-7 items-start'
-        }
-      >
-        {view !== 'history' && (
-          <ErrorBoundary scope="controls">
-            <ControlPanel
-              profile={runProfile}
-            queue={queue}
-            batchSummary={batchSummary}
-            singleItem={singleItem}
-            singleFile={singleFile}
-            activeQueueId={activeQueueId}
-            isDragging={isDragging}
-            setIsDragging={setIsDragging}
-            mode={mode}
-            activeTool={activeTool}
-            standaloneUtilities={STANDALONE_UTILITIES}
-            engine={engine}
-            setEngine={setEngine}
-            whisperSize={whisperSize}
-            setWhisperSize={setWhisperSize}
-            whisperLanguage={whisperLanguage}
-            setWhisperLanguage={setWhisperLanguage}
-            timestampGranularity={timestampGranularity}
-            setTimestampGranularity={setTimestampGranularity}
-            lufsPreset={lufsPreset}
-            setLufsPreset={setLufsPreset}
-            uhmBias={uhmBias}
-            setUhmBias={setUhmBias}
-            minSpeakerShare={minSpeakerShare}
-            setMinSpeakerShare={setMinSpeakerShare}
-            selectedPresetId={selectedPresetId}
-            setSelectedPresetId={setSelectedPresetId}
-            hideEnhanceTip={hideEnhanceTip}
-            onDismissEnhanceTip={dismissEnhanceTip}
-            isRunning={isRunning}
-            statusText={statusText}
-            progressPct={progressPct}
-            errorText={errorText}
-            primaryCtaLabel={primaryCtaLabel}
-              canStart={canStart}
-              result={result && result.mode === mode ? result : null}
-              hasChainSteps={hasChainSteps}
-            combinedTranscript={combinedTranscript}
-            activeAudioSrc={activeAudioSrc}
-            originalAudioUrl={originalAudioUrl}
-            abTrack={abTrack}
-            onSwitchAbTrack={handleSwitchAbTrack}
-            isVideoPreviewAvailable={isVideoPreviewAvailable}
-            currentTimeSec={currentTimeSec}
-            audioDurationSec={audioDurationSec}
-            mediaRef={mediaRef}
-            fileInputRef={fileInputRef}
-            onLoadedMetadata={setAudioDurationSec}
-            onTimeUpdate={setCurrentTimeSec}
-            onSeeked={setCurrentTimeSec}
-            onSeek={handleSeek}
-            onRun={() => {
-              if (notifyEnabled && getNotificationPermission() === 'default') {
-                void requestNotificationPermission().then((nextPerm) => {
-                  setNotifyPermission(nextPerm);
-                  setNotifyEnabled(nextPerm === 'granted');
-                });
-              }
-              void handleRun();
-            }}
-            onCancel={handleCancel}
-            onSelectTool={selectTool}
-            onAddFiles={handleAddFiles}
-            onReplaceSingleFile={handleReplaceSingleFile}
-            onLoadSample={handleLoadSample}
-            onClearQueue={handleClearQueue}
-            onSelectQueueItem={handleSelectQueueItem}
-            onRemoveQueueItem={handleRemoveQueueItem}
-            onReorderQueue={handleReorderQueue}
-            onChangeItemLanguage={handleChangeItemLanguage}
-            onRetryFailed={handleRetryFailed}
-            onChainBatch={handleChainBatch}
-            onResetToOriginal={handleResetToOriginal}
-            onDownloadCombinedTxt={handleDownloadCombinedTxt}
-            onDownloadBatchZip={handleDownloadBatchZip}
-          />
-          </ErrorBoundary>
-        )}
-
-        <section className="min-h-[420px] lg:min-h-[calc(100vh-112px)] space-y-5 lg:pl-1">
-          <ErrorBoundary scope="results panel">
-            {view === 'history' ? (
-              <HistoryPanel
-                items={history}
-                activeId={result?.id}
-                onOpen={handleOpenHistory}
-                onDelete={handleDeleteHistory}
-                onBackToStudio={() => setView('studio')}
-              />
-            ) : (
-              <>
-                <div className="border-b border-[var(--border)] pb-4">
-                  {mode === 'transcribe' ? (
-                    <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink)]">
-                      {activeTool.label}
-                    </h1>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-3">
-                      <ModelHeaderWordmark mode={mode} />
-                      <h1 className="text-sm font-medium text-[var(--ink-secondary)]">
-                        {activeTool.label}
-                      </h1>
-                    </div>
-                  )}
-                  <p
-                    className={`text-sm text-[var(--ink-muted)] ${mode === 'transcribe' ? 'mt-1' : 'mt-2'}`}
-                  >
-                    {activeTool.description}
-                  </p>
-                </div>
-
-                {result && result.mode === mode ? (
-                  <ResultPanel
-                    result={result}
-                    currentTimeSec={currentTimeSec}
-                    canContinueAudio={canContinueAudio}
-                    exportFormat={settings.exportFormat}
-                    subtitleWrap={subtitleWrap}
-                    onChangeSubtitleWrap={setSubtitleWrap}
-                    canUndo={canUndo}
-                    canRedo={canRedo}
-                    onUndo={handleUndo}
-                    onRedo={handleRedo}
-                    onContinueIn={handleContinueIn}
-                    onUpdateWords={handleUpdateWords}
-                    onUpdateSpeakerNames={handleUpdateSpeakerNames}
-                    onToggleFiller={handleToggleFiller}
-                    onSetAllFillers={handleSetAllFillers}
-                    onDownloadText={downloadText}
-                    onDownloadBlob={downloadBlob}
-                    onSeek={handleSeek}
-                  />
-                ) : (
-                  <div className="py-16 sm:py-24 flex flex-col items-center justify-center text-center space-y-3">
-                    <div className="w-12 h-12 rounded-xl bg-[var(--surface-muted)] border border-[var(--border)] flex items-center justify-center text-[var(--ink-muted)]">
-                      <ModelIcon mode={mode} className="w-7 h-5" />
-                    </div>
-                    <h2 className="text-base font-semibold text-[var(--ink)]">
-                      {queue.length > 0 ? `Ready to run` : 'Drop a file to start'}
-                    </h2>
-                    <p className="text-sm text-[var(--ink-muted)] max-w-xs leading-relaxed">
-                      {queue.length > 0
-                        ? 'Run from the left panel.'
-                        : 'Audio or video stays local in your browser.'}
-                    </p>
-                    {queue.length === 0 && (
-                      <button
-                        type="button"
-                        onClick={handleLoadSample}
-                        className="mt-1 px-3.5 py-2 text-xs font-medium text-[var(--ink)] bg-[var(--surface-muted)] hover:bg-[var(--surface-hover)] border border-[var(--border-strong)] rounded-md transition-colors"
-                      >
-                        Load 2s sample
-                      </button>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-          </ErrorBoundary>
-        </section>
-      </main>
-
-      <CacheManagerModal
-        open={cacheModalOpen}
-        totalStorageMB={storageMB}
-        onClose={() => setCacheModalOpen(false)}
-        onCacheChanged={refreshStorageAndHistory}
-        onClearAll={handleClearAllCache}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        settings={settings}
-        subtitleWrap={subtitleWrap}
-        onChange={handleChangeSettings}
-        onChangeSubtitleWrap={setSubtitleWrap}
-        onClose={() => setSettingsOpen(false)}
-      />
-
-      <OfflineIndicator />
+  const dock = activeAudioSrc && (
+    <div className="shrink-0 border-t border-line bg-surface pl-2 pr-4 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] lg:px-6 lg:py-2.5">
+      {player(40)}
     </div>
   );
+
+  // Phones: what the current recordings are doing, while another screen is open.
+  const running = queue.find((it) => it.status === 'running');
+  const doneCount = doneResults.length;
+  const seen = shown === 'result' && single !== null && single.result?.id === result?.id;
+  const strip = shown !== 'working' &&
+    shown !== 'setup' &&
+    shown !== 'batchDone' &&
+    queue.length > 0 &&
+    !(seen && !isRunning) && (
+      <button
+        type="button"
+        onClick={() => (single?.result && !isRunning ? openItem(single) : navigate('work'))}
+        className="row-press lg:hidden shrink-0 flex min-h-[46px] w-full items-center gap-3 border-y border-line bg-surface px-5 text-left text-sm"
+      >
+        <span className="min-w-0 flex-1 truncate">
+          <strong className="font-semibold">
+            {isRunning
+              ? single
+                ? 'Working.'
+                : `${doneCount} of ${queue.length} done.`
+              : isBatchDone
+                ? `${describeOutcome(queue)}.`
+                : single?.result
+                  ? 'Ready.'
+                  : `${plural(queue.length, 'recording')} added.`}
+          </strong>{' '}
+          <span className="text-sub">
+            {running ? `${itemName(running)} is at ${running.progressPct ?? 0}%` : single ? itemName(single) : ''}
+          </span>
+        </span>
+        <span className="font-semibold text-action underline decoration-1 underline-offset-4">
+          {single ? (single.result ? 'Open' : 'Show') : 'Batch'}
+        </span>
+      </button>
+    );
+
+  const meanwhile = !isMobileDevice()
+    ? 'You can use other tabs while this runs. Keep this one open.'
+    : settings.runWithScreenOff
+      ? 'You can switch apps. Some phones pause the work when the screen is off.'
+      : 'Keep this page open until it is done.';
+
+  const resultProps = result && {
+    result,
+    canContinue: sourceItem !== undefined,
+    isRunning,
+    canUndo,
+    canRedo,
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    playOriginal: originalAudioUrl ? playsOriginal : undefined,
+    onChangePlayOriginal: (on: boolean) => switchTrack(on ? 'original' : 'processed'),
+    onUpdateSpeakerNames: handleUpdateSpeakerNames,
+    onSaveAudio: saveResultAudio,
+    onOtherTools: () => setSheet('tools'),
+    onSeek: handleSeek,
+    onBack: goBack,
+    strip,
+    player: dock,
+  };
+
+  const screens: Record<typeof shown, () => React.ReactNode> = {
+    home: () => (
+      <HomeScreen
+          history={history}
+          isRunning={isRunning}
+          strip={strip}
+          onPick={handleAddFiles}
+          onSample={handleLoadSample}
+          onOpen={handleOpenHistory}
+          onSeeAll={() => navigate('history')}
+          onSettings={() => navigate('settings')}
+      />
+    ),
+    history: () => (
+      <HistoryScreen
+        items={history}
+        strip={strip}
+        onBack={goBack}
+        onOpen={handleOpenHistory}
+        onDelete={handleDeleteHistory}
+      />
+    ),
+    settings: () => (
+      <SettingsScreen
+        settings={settings}
+        onChange={handleChangeSettings}
+        subtitleWrap={subtitleWrap}
+        onChangeSubtitleWrap={setSubtitleWrap}
+        theme={theme}
+        onChangeTheme={setTheme}
+        notifyOn={notifyEnabled && notifyPermission === 'granted'}
+        notifyPermission={notifyPermission}
+        onToggleNotify={handleToggleNotifications}
+        isRunning={isRunning}
+        storageMB={storageMB}
+        onStorageChanged={refreshStorageAndHistory}
+        onDeleteEverything={handleDeleteEverything}
+        onBack={goBack}
+      />
+    ),
+    setup: () => (
+      <SetupScreen
+        queue={queue}
+        durationOf={durationOf}
+        extras={extras}
+        onChangeExtras={setExtras}
+        engine={engine}
+        whisperSize={whisperSize}
+        whisperLanguage={whisperLanguage}
+        player={player(54)}
+        onBack={goBack}
+        onAddFiles={handleAddFiles}
+        onReplace={handleReplaceSingleFile}
+        onRemove={handleRemoveQueueItem}
+        onReorder={(from, to) => setQueue((prev) => moveQueueItem(prev, from, to))}
+        onOpen={handleOpenItemById}
+        onChangeItemLanguage={(id, language) => setQueue((prev) => setQueueItemLanguage(prev, id, language))}
+        onResetToOriginal={() => handleStartOver()}
+        onChangeModel={() => setSheet('model')}
+        onOtherTools={() => setSheet('tools')}
+        onTranscribe={handleTranscribe}
+      />
+    ),
+    working: () => (
+      <WorkingScreen
+        queue={queue}
+        meanwhile={meanwhile}
+        onBack={goBack}
+        onOpen={handleOpenItemById}
+        onCancel={handleCancel}
+      />
+    ),
+    batchDone: () => (
+      <BatchDoneScreen
+        queue={queue}
+        hasTranscripts={doneResults.some((r) => r.words.length > 0)}
+        onBack={goBack}
+        onOpen={handleOpenItemById}
+        onRetry={(ids) => startRun({ids, steps: lastSteps})}
+        onAddFiles={handleAddFiles}
+        onOtherTools={() => setSheet('tools')}
+        onStartOver={() => handleStartOver()}
+        onSaveZip={handleDownloadBatchZip}
+        onSaveText={() => downloadText('batch-transcripts.txt', buildCombinedTranscript(doneResults))}
+        onClear={handleClearQueue}
+      />
+    ),
+    result: () =>
+      resultProps?.result.mode === 'transcribe' ? (
+        <TranscriptScreen
+          {...resultProps}
+          key={resultProps.result.id}
+          currentTimeSec={currentTimeSec}
+          exportFormat={settings.exportFormat}
+          subtitleWrap={subtitleWrap}
+          onChangeSubtitleWrap={setSubtitleWrap}
+          onUpdateWords={handleUpdateWords}
+          onExport={exportResult}
+          showVideo={hasVideo ? showVideo : undefined}
+          onChangeShowVideo={setShowVideo}
+          onTranscribeAgain={() => handleStartOver(sourceItem?.id)}
+          video={
+            videoShown &&
+            activeAudioSrc && (
+              <VideoCaptionPreview
+                src={activeAudioSrc}
+                mediaRef={mediaRef}
+                activeCaption={caption?.text ?? null}
+                speakerLabel={
+                  caption?.speaker !== undefined
+                    ? formatSpeakerLabel(caption.speaker, resultProps.result.speakerNames)
+                    : null
+                }
+                {...mediaEvents}
+              />
+            )
+          }
+        />
+      ) : (
+        resultProps && (
+          <ToolResultScreen
+            {...resultProps}
+            key={resultProps.result.id}
+            onToggleFiller={handleToggleFiller}
+            onSetAllFillers={handleSetAllFillers}
+            onHearOriginal={handleHearOriginal}
+            onTranscribe={() => handleContinueIn('transcribe')}
+          />
+        )
+      ),
+  };
+
+  const toolsTarget = shown === 'result' || single ? 'this recording' : `all ${queue.length} recordings`;
+
+  return (
+    <div
+      onDragEnter={(e) => {
+        if (e.dataTransfer.types.includes('Files')) setIsDragging(true);
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (!e.relatedTarget) setIsDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        setIsDragging(false);
+        handleAddFiles(Array.from(e.dataTransfer.files));
+      }}
+      className="flex h-dvh"
+    >
+      <Sidebar
+        queue={queue}
+        history={history}
+        openResultId={shown === 'result' ? result?.id : undefined}
+        isRunning={isRunning}
+        onHome={() => navigate('home')}
+        onPick={handleAddFiles}
+        onShowWork={() => navigate('work')}
+        onOpenItem={handleOpenItemById}
+        onOpenEarlier={handleOpenHistory}
+        onSeeAll={() => navigate('history')}
+        onSettings={() => navigate('settings')}
+      />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <OfflineIndicator />
+        {activeAudioSrc && !videoShown && (
+          <audio
+            ref={mediaRef as React.RefObject<HTMLAudioElement | null>}
+            src={activeAudioSrc}
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const {duration} = e.currentTarget;
+              if (Number.isFinite(duration) && duration > 0) setAudioDurationSec(duration);
+            }}
+            onTimeUpdate={(e) => setCurrentTimeSec(e.currentTarget.currentTime)}
+            onSeeked={(e) => setCurrentTimeSec(e.currentTarget.currentTime)}
+            className="hidden"
+          />
+        )}
+        <ErrorBoundary key={shown}>{screens[shown]()}</ErrorBoundary>
+      </div>
+
+      {sheet === 'model' && (
+        <ModelSheet
+          engine={engine}
+          onChangeEngine={setEngine}
+          whisperSize={whisperSize}
+          onChangeWhisperSize={setWhisperSize}
+          whisperLanguage={whisperLanguage}
+          onChangeWhisperLanguage={setWhisperLanguage}
+          timing={timestampGranularity}
+          onChangeTiming={setTimestampGranularity}
+          findLanguageFirst={extras.includes('ear')}
+          onChangeFindLanguageFirst={(on) =>
+            setExtras((prev) => (on ? [...prev, 'ear'] : prev.filter((step) => step !== 'ear')))
+          }
+          profile={runProfile}
+          onClose={() => setSheet(null)}
+        />
+      )}
+      {sheet === 'tools' && (
+        <ToolsSheet
+          intro={`Does one thing with ${toolsTarget}. You get the result by itself.`}
+          except={shown === 'result' && result ? result.mode : shown === 'batchDone' ? (lastSteps.at(-1) ?? 'transcribe') : 'transcribe'}
+          onPick={handlePickTool}
+          onClose={() => setSheet(null)}
+        />
+      )}
+
+      {isDragging && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-mark/95 p-8 text-center text-4xl font-semibold tracking-[-0.018em] text-on-mark"
+        >
+          {isRunning ? 'You can add more when this is done' : 'Drop to add'}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Turns a finished item into the input of the next tool, with everything it has learned so far. */
+function chainItem(item: BatchQueueItem): BatchQueueItem {
+  const language = item.result?.mode === 'ear' ? normalizeWhisperLanguage(item.result.language) : undefined;
+  const [next] = chainQueueToNextStep([item], item.result?.mode ?? 'transcribe');
+  return language ? {...next, languageOverride: language} : next;
 }

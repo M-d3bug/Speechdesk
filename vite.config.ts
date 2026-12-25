@@ -137,8 +137,8 @@ export default defineConfig(() => {
           short_name: 'Speechdesk',
           description:
             'In-browser audio and video transcription (Phonon-2.5 and Whisper) plus local speech utilities.',
-          theme_color: '#121211',
-          background_color: '#121211',
+          theme_color: '#1A1517',
+          background_color: '#1A1517',
           display: 'standalone',
           start_url: base,
           scope: base,

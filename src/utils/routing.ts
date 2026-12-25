@@ -225,12 +225,14 @@ export function chooseDirectEngine(engine: EngineChoice): 'voz' | 'phonon-2.5' |
   return engine === 'phonon' ? 'phonon-2.5' : 'whisper';
 }
 
+/** Each word gets the speaker of the turn it falls in, or of the nearest turn when it sits in a gap between two. */
 export function attachSpeakersToWords(words: WordSpan[], turns: SpeakerTurn[]): WordSpan[] {
   if (!turns.length) return words;
   return words.map((w) => {
     const mid = (w.start + w.end) / 2;
-    const hit = turns.find((t) => mid >= t.start && mid <= t.end);
-    return hit ? {...w, speaker: hit.speaker} : w;
+    const distance = (t: SpeakerTurn) => Math.max(t.start - mid, mid - t.end, 0);
+    const nearest = turns.reduce((best, t) => (distance(t) < distance(best) ? t : best));
+    return {...w, speaker: nearest.speaker};
   });
 }
 

@@ -39,7 +39,7 @@ if (
 }
 
 createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary scope="Speechdesk">
+  <ErrorBoundary>
     <App />
   </ErrorBoundary>,
 );

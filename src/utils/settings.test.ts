@@ -16,6 +16,8 @@ test('parseSettings keeps valid values and replaces invalid ones', () => {
       whisperSize: 'huge',
       exportFormat: 'exe',
       batterySaver: true,
+      minSpeakerShare: 0.1,
+      uhmBias: 'everything',
       keepScreenOn: 'yes',
       unknown: 1,
     }),
@@ -25,6 +27,7 @@ test('parseSettings keeps valid values and replaces invalid ones', () => {
     engine: 'whisper',
     whisperLanguage: 'ar',
     batterySaver: true,
+    minSpeakerShare: 0.1,
   });
 });
 

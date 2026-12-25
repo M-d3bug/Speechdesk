@@ -93,6 +93,8 @@ export interface BatchQueueItem {
   languageOverride?: string;
   status: BatchItemStatus;
   statusText?: string;
+  /** The step being worked on while status is 'running'. */
+  runningStep?: AppMode;
   progressPct?: number | null;
   result?: PipelineResult;
   error?: string;

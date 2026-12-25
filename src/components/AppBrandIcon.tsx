@@ -1,40 +1,10 @@
-import React from 'react';
-
-interface AppBrandIconProps {
-  className?: string;
-}
-
-/**
- * Brand app icon faithful to the user's speech-bubble waveform mark.
- * Automatically switches between dark carbon (Dark mode) and crisp white (Light mode).
- */
-export const AppBrandIcon: React.FC<AppBrandIconProps> = ({className = 'w-8 h-8'}) => (
-  <svg
-    viewBox="0 0 64 64"
-    fill="none"
-    aria-hidden="true"
-    className={`shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.04] ${className}`}
-  >
-    <rect
-      x="2.5"
-      y="2.5"
-      width="59"
-      height="59"
-      rx="15"
-      className="fill-[#FFFFFF] stroke-[#DCDCDA] dark:fill-[#161614] dark:stroke-[#32322D]"
-      strokeWidth="1.5"
-    />
+export const AppBrandIcon = ({className = 'w-7 h-6'}: {className?: string}) => (
+  <svg viewBox="105 128 302 240" fill="none" stroke="currentColor" strokeLinecap="round" aria-hidden="true" className={`shrink-0 ${className}`}>
     <path
-      d="M21.5 18.5h21c4.4 0 8 3.6 8 8v9.5c0 4.4-3.6 8-8 8H32l-7.2 5.6V44h-3.3c-4.4 0-8-3.6-8-8v-9.5c0-4.4 3.6-8 8-8z"
-      strokeWidth="3.2"
-      strokeLinecap="round"
+      strokeWidth="26"
       strokeLinejoin="round"
-      className="stroke-[#141413] dark:stroke-[#F2F2EE]"
+      d="M174 148h164c34 0 60 26 60 60v74c0 34-26 60-60 60H256l-58 46v-46h-24c-34 0-60-26-60-60v-74c0-34 26-60 60-60z"
     />
-    <rect x="20.2" y="29" width="2.9" height="4.5" rx="1.45" className="fill-[#141413] dark:fill-[#F2F2EE]" />
-    <rect x="25.4" y="25.7" width="2.9" height="11.1" rx="1.45" className="fill-[#141413] dark:fill-[#F2F2EE]" />
-    <rect x="30.55" y="23.1" width="2.9" height="16.3" rx="1.45" className="fill-[#141413] dark:fill-[#F2F2EE]" />
-    <rect x="35.7" y="25.7" width="2.9" height="11.1" rx="1.45" className="fill-[#141413] dark:fill-[#F2F2EE]" />
-    <rect x="40.9" y="29" width="2.9" height="4.5" rx="1.45" className="fill-[#141413] dark:fill-[#F2F2EE]" />
+    <path strokeWidth="22" d="M177 240v10M216 214v62M256 193v104M296 214v62M335 240v10" />
   </svg>
 );

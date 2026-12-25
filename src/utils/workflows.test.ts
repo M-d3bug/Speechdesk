@@ -2,13 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {BatchQueueItem, PipelineResult} from '../types';
 import {
-  WORKFLOW_PRESETS,
   applyStepHandoff,
-  computeStageWorkflowProgress,
-  computeWorkflowProgress,
-  formatWorkflowStatus,
-  formatWorkflowSteps,
-  getWorkflowPresetById,
+  buildTranscribeSteps,
+  computeStepProgress,
   resolveWorkflowLanguage,
 } from './workflows';
 
@@ -30,14 +26,22 @@ function makeResult(mode: PipelineResult['mode'], partial: Partial<PipelineResul
   };
 }
 
-test('workflow presets end in transcribe and format cleanly', () => {
-  assert.ok(WORKFLOW_PRESETS.length >= 4);
-  for (const preset of WORKFLOW_PRESETS) {
-    assert.equal(preset.steps[preset.steps.length - 1], 'transcribe');
-    assert.equal(formatWorkflowSteps(preset.steps), preset.label);
-    assert.equal(getWorkflowPresetById(preset.id)?.id, preset.id);
+test('buildTranscribeSteps accepts every mix of steps and always ends in the transcript', () => {
+  const extras = ['clear', 'ear', 'uhm', 'who'] as const;
+  for (let mask = 0; mask < 16; mask++) {
+    const picked = extras.filter((_, i) => mask & (1 << i));
+    // The order they were ticked in must not matter
+    assert.deepEqual(buildTranscribeSteps([...picked].reverse()), [...picked, 'transcribe']);
   }
-  assert.equal(getWorkflowPresetById('missing-preset'), null);
+});
+
+test('speaker labels alone keep the recording untouched', () => {
+  assert.deepEqual(buildTranscribeSteps(['who']), ['who', 'transcribe']);
+  const file = makeFile('call.mp3');
+  const turns = [{speaker: 0, start: 0, end: 4}];
+  const after = applyStepHandoff({id: 'q', file, status: 'running'}, 'who', makeResult('who', {turns}));
+  assert.equal(after.file, file);
+  assert.deepEqual(after.carriedSpeakerTurns, turns);
 });
 
 test('applyStepHandoff chains WAVs from clear/uhm and carries speaker turns from who', () => {
@@ -87,23 +91,9 @@ test('resolveWorkflowLanguage sets Whisper language only on valid ear output', (
   assert.deepEqual(nonEar, {language: 'auto', useWhisper: false});
 });
 
-test('computeWorkflowProgress and formatWorkflowStatus scale across steps and files', () => {
-  assert.equal(computeWorkflowProgress(0, 3, 0, 1, 50), 17);
-  assert.equal(computeWorkflowProgress(2, 3, 0, 1, 100), 100);
-  assert.equal(computeWorkflowProgress(1, 2, 1, 2, 50), 88);
-
-  assert.equal(
-    formatWorkflowStatus('uhm', 1, 3, 0, 1, 'demo.wav', 'Trimming...'),
-    'Uhm 2/3 · Trimming...',
-  );
-  assert.equal(
-    formatWorkflowStatus('who', 1, 3, 1, 2, 'b.mp4', 'Diarizing...'),
-    'Who 2/3 · 2/2 · Diarizing...',
-  );
-
-  // Stage-first progress rises monotonically across files inside each stage
-  assert.equal(computeStageWorkflowProgress(0, 4, 0, 2, 0), 1);
-  assert.equal(computeStageWorkflowProgress(0, 4, 0, 2, 100), 13);
-  assert.equal(computeStageWorkflowProgress(0, 4, 1, 2, 100), 25);
-  assert.equal(computeStageWorkflowProgress(3, 4, 1, 2, 100), 100);
+test('computeStepProgress spreads progress across the steps', () => {
+  assert.equal(computeStepProgress(0, 1, 42), 42);
+  assert.equal(computeStepProgress(0, 3, 50), 17);
+  assert.equal(computeStepProgress(1, 2, null), 50);
+  assert.equal(computeStepProgress(2, 3, 130), 100);
 });

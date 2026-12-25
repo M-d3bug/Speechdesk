@@ -2,61 +2,20 @@ import type {AppMode, BatchQueueItem, PipelineResult} from '../types';
 import {deriveChainedFileName} from './batchQueue';
 import {normalizeWhisperLanguage} from './routing';
 
-export interface WorkflowPreset {
-  id: string;
-  label: string;
-  steps: AppMode[];
-  description: string;
-}
-
 export const WORKFLOW_STEP_LABELS: Record<AppMode, string> = {
-  clear: 'Clear',
-  uhm: 'Uhm',
-  who: 'Who',
-  ear: 'Ear',
+  clear: 'Clean sound',
+  uhm: 'Remove ums',
+  who: 'Label speakers',
+  ear: 'Find language',
   transcribe: 'Transcribe',
 };
 
-export const WORKFLOW_PRESETS: WorkflowPreset[] = [
-  {
-    id: 'clear-transcribe',
-    label: 'Clear → Transcribe',
-    steps: ['clear', 'transcribe'],
-    description: 'Clean audio, then transcribe.',
-  },
-  {
-    id: 'clear-uhm-transcribe',
-    label: 'Clear → Uhm → Transcribe',
-    steps: ['clear', 'uhm', 'transcribe'],
-    description: 'Clean, trim fillers, transcribe.',
-  },
-  {
-    id: 'clear-who-transcribe',
-    label: 'Clear → Who → Transcribe',
-    steps: ['clear', 'who', 'transcribe'],
-    description: 'Clean, detect speakers, transcribe.',
-  },
-  {
-    id: 'ear-transcribe',
-    label: 'Ear → Transcribe',
-    steps: ['ear', 'transcribe'],
-    description: 'Detect language, then transcribe.',
-  },
-  {
-    id: 'full-pipeline',
-    label: 'Clear → Uhm → Who → Transcribe',
-    steps: ['clear', 'uhm', 'who', 'transcribe'],
-    description: 'Clean, trim, diarize, transcribe.',
-  },
-];
+/** Cuts must come before speaker labels and transcription, because they move every later timestamp. */
+const STEP_ORDER: AppMode[] = ['clear', 'ear', 'uhm', 'who'];
 
-export function formatWorkflowSteps(steps: AppMode[]): string {
-  return steps.map((s) => WORKFLOW_STEP_LABELS[s]).join(' → ');
-}
-
-export function getWorkflowPresetById(id: string | null): WorkflowPreset | null {
-  if (!id) return null;
-  return WORKFLOW_PRESETS.find((p) => p.id === id) ?? null;
+/** Any mix of clean-up steps, in the one order that works, ending in the transcript. */
+export function buildTranscribeSteps(extras: AppMode[]): AppMode[] {
+  return [...STEP_ORDER.filter((step) => extras.includes(step)), 'transcribe'];
 }
 
 export function applyStepHandoff(
@@ -105,46 +64,12 @@ export function resolveWorkflowLanguage(
   return {language: currentLanguage, useWhisper: false};
 }
 
-export function computeWorkflowProgress(
+/** How far one recording is through all of its steps, in percent. */
+export function computeStepProgress(
   stepIndex: number,
   totalSteps: number,
-  fileIndex: number,
-  totalFiles: number,
   stepPercent?: number | null,
 ): number {
-  const safeSteps = Math.max(1, totalSteps);
-  const safeFiles = Math.max(1, totalFiles);
-  const localPct = Math.max(0, Math.min(100, stepPercent ?? 0)) / 100;
-  const fileProgress = (stepIndex + localPct) / safeSteps;
-  const overall = (fileIndex + fileProgress) / safeFiles;
-  return Math.max(1, Math.min(100, Math.round(overall * 100)));
-}
-
-export function computeStageWorkflowProgress(
-  stepIndex: number,
-  totalSteps: number,
-  fileIndex: number,
-  totalFiles: number,
-  stepPercent?: number | null,
-): number {
-  const safeSteps = Math.max(1, totalSteps);
-  const safeFiles = Math.max(1, totalFiles);
-  const localPct = Math.max(0, Math.min(100, stepPercent ?? 0)) / 100;
-  const stageProgress = (fileIndex + localPct) / safeFiles;
-  const overall = (stepIndex + stageProgress) / safeSteps;
-  return Math.max(1, Math.min(100, Math.round(overall * 100)));
-}
-
-export function formatWorkflowStatus(
-  stepMode: AppMode,
-  stepIndex: number,
-  totalSteps: number,
-  fileIndex: number,
-  totalFiles: number,
-  _fileName: string,
-  text: string,
-): string {
-  const stepLabel = `${WORKFLOW_STEP_LABELS[stepMode]} ${stepIndex + 1}/${totalSteps}`;
-  const fileLabel = totalFiles > 1 ? ` · ${fileIndex + 1}/${totalFiles}` : '';
-  return `${stepLabel}${fileLabel} · ${text}`;
+  const local = Math.max(0, Math.min(100, stepPercent ?? 0)) / 100;
+  return Math.round(((stepIndex + local) / Math.max(1, totalSteps)) * 100);
 }

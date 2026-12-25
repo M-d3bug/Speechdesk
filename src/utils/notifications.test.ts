@@ -21,7 +21,7 @@ test('formatStageTimings joins labeled stage durations', () => {
     {mode: 'who', ms: 54000},
     {mode: 'transcribe', ms: 90000},
   ]);
-  assert.equal(out, 'Clear 1:05 · Uhm 18s · Who 54s · Transcribe 1:30');
+  assert.equal(out, 'Clean sound 1:05 · Remove ums 18s · Label speakers 54s · Transcribe 1:30');
 });
 
 test('buildCompletionNotification formats single, batch, and error payloads', () => {
@@ -38,7 +38,7 @@ test('buildCompletionNotification formats single, batch, and error payloads', ()
 
   const batch = buildCompletionNotification({
     ok: true,
-    label: 'Clear → Uhm → Who → Transcribe',
+    label: 'Transcribe',
     completedCount: 2,
     failedCount: 0,
     isBatch: true,
@@ -50,8 +50,8 @@ test('buildCompletionNotification formats single, batch, and error payloads', ()
       {mode: 'transcribe', ms: 60000},
     ],
   });
-  assert.equal(batch.title, 'Clear → Uhm → Who → Transcribe finished (2 files)');
-  assert.equal(batch.body, 'Completed in 4:00 · Clear 1:30 · Uhm 30s · Who 1:00 · Transcribe 1:00');
+  assert.equal(batch.title, 'Transcribe finished (2 files)');
+  assert.equal(batch.body, 'Completed in 4:00 · Clean sound 1:30 · Remove ums 30s · Label speakers 1:00 · Transcribe 1:00');
 
   const partial = buildCompletionNotification({
     ok: true,

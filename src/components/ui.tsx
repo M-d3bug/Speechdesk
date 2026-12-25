@@ -1,0 +1,219 @@
+import {ChevronDown, ChevronLeft, ChevronRight, X, type LucideIcon} from 'lucide-react';
+import React, {useEffect, useId, useRef} from 'react';
+
+export const IconButton: React.FC<
+  React.ButtonHTMLAttributes<HTMLButtonElement> & {icon: LucideIcon; label: string}
+> = ({icon: Icon, label, className = '', ...rest}) => (
+  <button type="button" aria-label={label} title={label} className={`icon-btn ${className}`} {...rest}>
+    <Icon className="w-[21px] h-[21px]" strokeWidth={1.8} aria-hidden="true" />
+  </button>
+);
+
+/** Phones only: on a computer the sidebar does this job. */
+export const BackButton: React.FC<{onClick: () => void}> = ({onClick}) => (
+  <IconButton icon={ChevronLeft} label="Back" onClick={onClick} className="lg:hidden" />
+);
+
+export const ScreenHeader: React.FC<{title: string; onBack: () => void; children?: React.ReactNode}> = ({
+  title,
+  onBack,
+  children,
+}) => (
+  <header className="shrink-0 flex items-center min-h-[52px] px-2 pt-[env(safe-area-inset-top)] lg:hidden">
+    <BackButton onClick={onBack} />
+    <div className="flex-1 min-w-0 truncate font-semibold">{title}</div>
+    {children}
+  </header>
+);
+
+/** Buttons fixed to the bottom of a screen on phones; plain content at the end of the page on a computer. */
+export const Footer: React.FC<{children: React.ReactNode; raised?: boolean}> = ({children, raised = false}) => (
+  <footer
+    className={`shrink-0 flex flex-col items-center gap-1.5 px-5 pt-3 pb-3.5 last:pb-[max(14px,env(safe-area-inset-bottom))] ${
+      raised ? 'border-t border-line bg-surface' : ''
+    }`}
+  >
+    {children}
+  </footer>
+);
+
+export const SectionTitle: React.FC<{children: React.ReactNode; ruled?: boolean}> = ({children, ruled = false}) => (
+  <h2 className={`text-[15px] font-semibold leading-snug ${ruled ? 'pb-2 border-b border-mute' : 'pb-1.5'}`}>
+    {children}
+  </h2>
+);
+
+const RowText: React.FC<{label: React.ReactNode; hint?: React.ReactNode}> = ({label, hint}) => (
+  <span className="flex-1 min-w-0">
+    <span className="block font-medium break-words">{label}</span>
+    {hint && <span className="block text-sm text-sub text-pretty">{hint}</span>}
+  </span>
+);
+
+export const ActionRow: React.FC<{
+  label: React.ReactNode;
+  hint?: React.ReactNode;
+  value?: React.ReactNode;
+  disabled?: boolean;
+  onClick: () => void;
+}> = ({label, hint, value, disabled, onClick}) => (
+  <button type="button" onClick={onClick} disabled={disabled} className="row row-press disabled:opacity-45">
+    <RowText label={label} hint={hint} />
+    {value !== undefined && (
+      <span className="flex items-center gap-0.5 text-[15px] text-sub whitespace-nowrap">
+        {value}
+        <ChevronRight className="w-4 h-4" aria-hidden="true" />
+      </span>
+    )}
+  </button>
+);
+
+export const SwitchRow: React.FC<{
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}> = ({label, hint, checked, disabled, onChange}) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    disabled={disabled}
+    onClick={() => onChange(!checked)}
+    className="row row-press disabled:opacity-45"
+  >
+    <RowText label={label} hint={hint} />
+    <span aria-hidden="true" className={`text-[15px] ${checked ? 'text-action font-semibold' : 'text-sub'}`}>
+      {checked ? 'On' : 'Off'}
+    </span>
+  </button>
+);
+
+export const ChoiceRow: React.FC<{
+  type: 'checkbox' | 'radio';
+  name?: string;
+  label: React.ReactNode;
+  hint?: React.ReactNode;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}> = ({type, name, label, hint, checked, disabled, onChange}) => (
+  <label className={`row row-press ${disabled ? 'opacity-45' : 'cursor-pointer'}`}>
+    <input
+      type={type}
+      name={name}
+      checked={checked}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.checked)}
+      className={type === 'radio' ? 'radio' : 'check'}
+    />
+    <RowText label={label} hint={hint} />
+  </label>
+);
+
+export function SelectRow<T extends string>({
+  label,
+  hint,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  value: T;
+  options: ReadonlyArray<readonly [T, string]>;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <label className="row row-press cursor-pointer">
+      <RowText label={label} hint={hint} />
+      <span className="relative flex items-center max-w-[58%] text-sub">
+        <select
+          value={value}
+          onChange={(e) => onChange(e.target.value as T)}
+          className="min-h-[36px] max-w-full appearance-none bg-transparent pr-6 text-right text-ellipsis cursor-pointer [&>option]:bg-surface [&>option]:text-ink"
+        >
+          {options.map(([id, text]) => (
+            <option key={id} value={id}>
+              {text}
+            </option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-0 w-4 h-4" aria-hidden="true" />
+      </span>
+    </label>
+  );
+}
+
+/** A native dialog, so focus, Escape and the Android back button work without extra code. */
+export const Sheet: React.FC<{title: string; onClose: () => void; children: React.ReactNode}> = ({
+  title,
+  onClose,
+  children,
+}) => {
+  const ref = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
+
+  useEffect(() => {
+    const el = ref.current;
+    if (el && !el.open) el.showModal();
+    return () => el?.close();
+  }, []);
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClose={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="sheet"
+    >
+      <div className="flex max-h-[88dvh] flex-col">
+        <div className="shrink-0 flex items-center justify-between gap-3 pl-5 pr-2 pt-3 pb-1">
+          <h2 id={titleId} className="text-[21px] font-semibold leading-tight tracking-[-0.018em]">
+            {title}
+          </h2>
+          <IconButton icon={X} label="Close" onClick={onClose} />
+        </div>
+        <div className="overflow-y-auto overscroll-contain px-5 pt-1 pb-[max(20px,env(safe-area-inset-bottom))]">
+          {children}
+        </div>
+      </div>
+    </dialog>
+  );
+};
+
+/** A label that opens the file picker, styled by the caller as a button or a link. */
+export const FilePicker: React.FC<{
+  onPick: (files: File[]) => void;
+  disabled?: boolean;
+  className: string;
+  children: React.ReactNode;
+}> = ({onPick, disabled, className, children}) => (
+  <label
+    className={`relative ${className} has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-action ${
+      disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+    }`}
+  >
+    {children}
+    <input
+      type="file"
+      multiple
+      accept="audio/*,video/*"
+      disabled={disabled}
+      className="sr-only"
+      onChange={(e) => {
+        const picked = Array.from(e.target.files ?? []);
+        if (picked.length > 0) onPick(picked);
+        e.currentTarget.value = '';
+      }}
+    />
+  </label>
+);

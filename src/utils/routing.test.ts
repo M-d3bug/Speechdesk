@@ -94,6 +94,23 @@ test('chooseDirectEngine maps user choice directly without Ear routing', () => {
   assert.equal(chooseDirectEngine('whisper'), 'whisper');
 });
 
+test('attachSpeakersToWords gives words between two turns to the nearest speaker', () => {
+  const merged = attachSpeakersToWords(
+    [
+      {text: 'near first', start: 2.1, end: 2.3},
+      {text: 'near second', start: 3.6, end: 3.8},
+    ],
+    [
+      {start: 0, end: 2, speaker: 0},
+      {start: 4, end: 6, speaker: 1},
+    ],
+  );
+  assert.deepEqual(
+    merged.map((w) => w.speaker),
+    [0, 1],
+  );
+});
+
 test('attachSpeakersToWords maps speaker turns onto words by midpoint', () => {
   const merged = attachSpeakersToWords(
     [

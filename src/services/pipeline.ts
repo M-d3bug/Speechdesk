@@ -54,6 +54,8 @@ export interface RunOptions {
   onPcm16kReady?: (pcm: PredecodedPcm16k) => void;
   /** When true, keep the loaded Ant model warm in memory for subsequent calls in the same batch stage. */
   keepAntWarm?: boolean;
+  /** False for a step whose result is only the input of the next one. */
+  saveToHistory: boolean;
   onProgress: (update: ProgressUpdate) => void;
 }
 
@@ -323,7 +325,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
         measuredLUFS: enhanced.measuredLUFS,
         outputWavBlob: wav,
       };
-      await saveResultToHistory(res);
+      if (opts.saveToHistory) await saveResultToHistory(res);
       succeeded = true;
       return res;
     } finally {
@@ -375,7 +377,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
         turns: [],
         fillers: [],
       };
-      await saveResultToHistory(res);
+      if (opts.saveToHistory) await saveResultToHistory(res);
       succeeded = true;
       return res;
     } finally {
@@ -434,7 +436,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       fillers,
       outputWavBlob: skipUnchangedChainedWav ? undefined : encodeWavBlob(cutAudio, 16000),
     };
-    await saveResultToHistory(res);
+    if (opts.saveToHistory) await saveResultToHistory(res);
     return res;
   }
 
@@ -479,7 +481,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
       turns,
       fillers: [],
     };
-    await saveResultToHistory(res);
+    if (opts.saveToHistory) await saveResultToHistory(res);
     return res;
   }
 
@@ -599,7 +601,7 @@ export async function runAudioJob(file: File | null, opts: RunOptions): Promise<
     processingMs,
   };
 
-  await saveResultToHistory(result);
+  if (opts.saveToHistory) await saveResultToHistory(result);
   return result;
 }
 
