@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {DEFAULT_SETTINGS, limitThreads, parseSettings} from './settings';
+import type {DeviceProfile} from '../types';
+import {DEFAULT_SETTINGS, limitProfile, parseSettings} from './settings';
 
 test('parseSettings returns defaults for missing or corrupt data', () => {
   for (const raw of [null, '', '{broken', 'null', '[]', '42']) {
@@ -26,9 +27,11 @@ test('parseSettings keeps valid values and replaces invalid ones', () => {
     ...DEFAULT_SETTINGS,
     engine: 'whisper',
     whisperLanguage: 'ar',
-    batterySaver: true,
+    workSpeed: 'shared',
     minSpeakerShare: 0.1,
   });
+  assert.equal(parseSettings('{"batterySaver":true,"workSpeed":"saver"}').workSpeed, 'saver');
+  assert.equal(parseSettings('{"batterySaver":false}').workSpeed, 'full');
 });
 
 test('settings survive a save and load round trip', () => {
@@ -36,8 +39,14 @@ test('settings survive a save and load round trip', () => {
   assert.deepEqual(parseSettings(JSON.stringify(custom)), custom);
 });
 
-test('limitThreads only lowers the thread count in battery saver', () => {
-  assert.equal(limitThreads(7, false), 7);
-  assert.equal(limitThreads(7, true), 2);
-  assert.equal(limitThreads(1, true), 1);
+test('limitProfile lowers the threads and the share of the graphics chip', () => {
+  const profile = {threads: 7, gpuShare: 1} as DeviceProfile;
+  const limits = (threads: number, speed: 'full' | 'shared' | 'saver') => {
+    const limited = limitProfile({...profile, threads}, speed);
+    return [limited.threads, limited.gpuShare];
+  };
+  assert.deepEqual(limits(7, 'full'), [7, 1]);
+  assert.deepEqual(limits(7, 'shared'), [4, 0.6]);
+  assert.deepEqual(limits(7, 'saver'), [2, 0.35]);
+  assert.deepEqual(limits(1, 'saver'), [1, 0.35]);
 });

@@ -158,6 +158,7 @@ export function deriveDeviceProfile(
     ramGB,
     threads: Math.max(1, threads),
     crossOriginIsolated,
+    gpuShare: 1,
   };
 }
 

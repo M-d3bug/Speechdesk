@@ -1,4 +1,4 @@
-import {SlidersHorizontal} from 'lucide-react';
+import {House, SlidersHorizontal} from 'lucide-react';
 import React from 'react';
 import type {BatchQueueItem, PipelineResult} from '../types';
 import {AppBrandIcon} from './AppBrandIcon';
@@ -123,10 +123,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </section>
       )}
 
-      <button type="button" onClick={onSettings} className="row-press mt-auto flex min-h-[44px] items-center gap-2 text-[15px]">
-        <SlidersHorizontal className="w-[19px] h-[19px]" strokeWidth={1.8} aria-hidden="true" />
-        Settings
-      </button>
+      <nav className="mt-auto flex flex-col">
+        <button type="button" onClick={onHome} className="row-press flex min-h-[44px] items-center gap-2 text-[15px]">
+          <House className="w-[19px] h-[19px]" strokeWidth={1.8} aria-hidden="true" />
+          Home
+        </button>
+        <button type="button" onClick={onSettings} className="row-press flex min-h-[44px] items-center gap-2 text-[15px]">
+          <SlidersHorizontal className="w-[19px] h-[19px]" strokeWidth={1.8} aria-hidden="true" />
+          Settings
+        </button>
+      </nav>
     </aside>
   );
 };

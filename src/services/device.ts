@@ -15,6 +15,7 @@ export async function detectDeviceProfile(): Promise<DeviceProfile> {
   const ramGB = nav.deviceMemory ?? (isMobile ? 4 : 8);
   let hasWebGPU = false;
   let hasWebGPUFp16 = false;
+  let gpuVendor: string | undefined;
 
   if ('gpu' in navigator) {
     try {
@@ -23,7 +24,10 @@ export async function detectDeviceProfile(): Promise<DeviceProfile> {
           gpu: {
             requestAdapter: (opts?: {
               powerPreference?: 'high-performance' | 'low-power';
-            }) => Promise<{features?: {has?: (f: string) => boolean}} | null>;
+            }) => Promise<{
+              features?: {has?: (f: string) => boolean};
+              info?: {vendor?: string};
+            } | null>;
           };
         }
       ).gpu;
@@ -32,6 +36,7 @@ export async function detectDeviceProfile(): Promise<DeviceProfile> {
         (await gpu.requestAdapter());
       hasWebGPU = Boolean(adapter);
       hasWebGPUFp16 = Boolean(adapter?.features?.has?.('shader-f16'));
+      gpuVendor = adapter?.info?.vendor;
     } catch {
       hasWebGPU = false;
       hasWebGPUFp16 = false;
@@ -42,5 +47,5 @@ export async function detectDeviceProfile(): Promise<DeviceProfile> {
   const hwThreads = typeof navigator !== 'undefined' ? nav.hardwareConcurrency || 4 : 4;
   const threads = computeWorkerThreads(hwThreads, isolated, 16);
 
-  return deriveDeviceProfile(ramGB, hasWebGPU, hasWebGPUFp16, threads, isolated, isMobile);
+  return {...deriveDeviceProfile(ramGB, hasWebGPU, hasWebGPUFp16, threads, isolated, isMobile), gpuVendor};
 }

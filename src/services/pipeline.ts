@@ -288,12 +288,12 @@ function loadSpeeds(): Record<string, number> {
 export async function runAudioJob(file: File | null, opts: RunOptions): Promise<PipelineResult> {
   const meter = createProgressMeter(performance.now());
   const speedKey =
-    opts.mode !== 'transcribe'
+    (opts.mode !== 'transcribe'
       ? opts.mode
       : opts.engine === 'whisper'
         ? `whisper-${opts.whisperSize}`
-        : opts.engine;
-  const isPhonon = speedKey === 'phonon';
+        : opts.engine) + (opts.profile.gpuShare < 1 ? `@${opts.profile.gpuShare}` : '');
+  const isPhonon = opts.mode === 'transcribe' && opts.engine === 'phonon';
   const speeds = loadSpeeds();
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -621,7 +621,7 @@ async function runJob(
         warmWhisperWorker = null;
         await releaseWorkerGracefully(w);
       }
-      const out = await runPhononWorker(pcm16k, profile.hasWebGPU, profile.threads, onProgress, signal);
+      const out = await runPhononWorker(pcm16k, profile, onProgress, signal);
       words = out.words;
       backendUsed = out.backend;
       processingMs = out.processingMs;
@@ -650,6 +650,7 @@ async function runJob(
           dtype: whisperCfg.dtype,
           useWebGPU: profile.hasWebGPU,
           threads: profile.threads,
+          gpuShare: profile.gpuShare,
           timestampGranularity,
         },
         onProgress,
@@ -693,8 +694,7 @@ async function runJob(
 
 function runPhononWorker(
   samples: Float32Array,
-  useWebGPU: boolean,
-  threads: number,
+  {hasWebGPU: useWebGPU, threads, gpuShare}: DeviceProfile,
   onProgress: (status: JobStatus) => void,
   signal?: AbortSignal,
 ): Promise<{words: WordSpan[]; backend: ComputeBackend; processingMs?: number}> {
@@ -753,9 +753,9 @@ function runPhononWorker(
       reject(new Error(err.message || 'Phonon worker failed.'));
     };
     const transferable = toTransferableSamples(samples);
-    // Shorter pieces on phones: less memory at once, and the screen gets its turn on the graphics chip.
-    const maxWindowSec = isMobileDevice() ? 8 : 16;
-    worker.postMessage({samples: transferable, useWebGPU, threads, maxWindowSec}, [transferable.buffer]);
+    // Shorter pieces mean less memory at once, and the screen gets its turn on the graphics chip more often.
+    const maxWindowSec = isMobileDevice() || gpuShare < 1 ? 8 : 16;
+    worker.postMessage({samples: transferable, useWebGPU, threads, maxWindowSec, gpuShare}, [transferable.buffer]);
   });
 }
 
@@ -767,6 +767,7 @@ function runWhisperWorker(
     dtype: WhisperDtypeConfig;
     useWebGPU: boolean;
     threads: number;
+    gpuShare: number;
     timestampGranularity: TimestampGranularity;
   },
   onProgress: (status: JobStatus) => void,

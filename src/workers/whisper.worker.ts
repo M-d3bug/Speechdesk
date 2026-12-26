@@ -1,6 +1,7 @@
 import {env, pipeline} from '@huggingface/transformers';
 import type {ComputeBackend, TimestampGranularity, WordSpan} from '../types';
 import {packSpeechWindows, remapPackedTime, splitSegmentToWords} from '../utils/audioMath';
+import {setGpuPace} from '../utils/gpuPace';
 import type {JobStatus} from '../utils/progress';
 import {resumableFetch} from '../utils/resumableFetch';
 import {
@@ -31,6 +32,7 @@ type WhisperMsg =
       dtype: WhisperDtypeConfig;
       useWebGPU: boolean;
       threads: number;
+      gpuShare: number;
       timestampGranularity: TimestampGranularity;
     };
 
@@ -285,7 +287,8 @@ self.onmessage = async (e: MessageEvent<WhisperMsg>) => {
     return;
   }
 
-  const {samples, language, model, dtype, useWebGPU, threads, timestampGranularity} = e.data;
+  const {samples, language, model, dtype, useWebGPU, threads, gpuShare, timestampGranularity} = e.data;
+  setGpuPace(gpuShare);
   if (env.backends?.onnx?.wasm) env.backends.onnx.wasm.numThreads = Math.min(threads, 8);
 
   try {

@@ -3,7 +3,7 @@ import React from 'react';
 import type {PipelineResult} from '../types';
 import {displayName, formatClock, formatDay} from '../utils/format';
 import {FINISHED} from './QueueText';
-import {IconButton, ScreenHeader} from './ui';
+import {DeleteButton, IconButton, ScreenHeader} from './ui';
 
 export const EarlierRow: React.FC<{
   item: PipelineResult;
@@ -38,20 +38,24 @@ interface HistoryScreenProps {
   onBack: () => void;
   onOpen: (item: PipelineResult) => void;
   onDelete: (id: string) => void;
+  onClear: () => Promise<void>;
 }
 
-export const HistoryScreen: React.FC<HistoryScreenProps> = ({items, strip, onBack, onOpen, onDelete}) => (
+export const HistoryScreen: React.FC<HistoryScreenProps> = ({items, strip, onBack, onOpen, onDelete, onClear}) => (
   <>
     <ScreenHeader title="Earlier" onBack={onBack} />
     {strip}
     <main className="flex-1 min-h-0 overflow-y-auto px-5 pt-3 pb-8 lg:px-12 lg:pt-11">
       <div className="max-w-[640px]">
         <h1 className="text-3xl lg:text-[34px] font-semibold tracking-[-0.018em]">Your recordings</h1>
-        <p className="mt-1.5 mb-4 text-[15px] text-sub text-pretty">
-          {items.length === 0
-            ? 'Finished transcripts show up here, ready to open offline.'
-            : 'The last 20 are kept on this device.'}
-        </p>
+        <div className="mt-1.5 mb-2 flex min-h-[44px] flex-wrap items-center justify-between gap-x-5">
+          <p className="text-[15px] text-sub text-pretty">
+            {items.length === 0
+              ? 'Finished transcripts show up here, ready to open offline.'
+              : 'The last 20 are kept on this device.'}
+          </p>
+          {items.length > 0 && <DeleteButton label="Delete all" onDelete={onClear} />}
+        </div>
         {items.length > 0 && (
           <ul className="border-t border-mute">
             {items.map((item) => (

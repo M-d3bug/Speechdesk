@@ -74,6 +74,10 @@ export async function saveResultToHistory(result: PipelineResult): Promise<void>
   await set(HISTORY_KEY, list.slice(0, MAX_HISTORY));
 }
 
+export async function clearHistory(): Promise<void> {
+  await del(HISTORY_KEY);
+}
+
 export async function removeHistoryItem(id: string): Promise<void> {
   const list = (await loadHistory()).filter((item) => item.id !== id);
   await set(HISTORY_KEY, list);

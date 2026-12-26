@@ -1,6 +1,7 @@
 import * as ort from 'onnxruntime-web/webgpu';
 import {fetchWithModelCache} from '../services/cache';
 import type {ComputeBackend, WordSpan} from '../types';
+import {setGpuPace} from '../utils/gpuPace';
 import type {JobStatus} from '../utils/progress';
 import {packSpeechWindows} from '../utils/audioMath';
 import {
@@ -25,6 +26,7 @@ type PhononMsg =
       threads: number;
       /** Length of the pieces the recording is cut into, in seconds. */
       maxWindowSec: number;
+      gpuShare: number;
     };
 
 let cachedVocab: string[] | null = null;
@@ -94,7 +96,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     return;
   }
 
-  const {samples, useWebGPU, threads, maxWindowSec} = e.data;
+  const {samples, useWebGPU, threads, maxWindowSec, gpuShare} = e.data;
 
   try {
     ort.env.wasm.simd = true;
@@ -228,6 +230,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
       const {features, frames} = computeMel128(slice, hann400, melFilterbank);
       if (frames < 8) continue;
 
+      setGpuPace(gpuShare, slice.length);
       const runEncoder = async (session: ort.InferenceSession) => {
         const encInName = session.inputNames[0];
         const inTensor = new ort.Tensor('float32', features, [1, frames, 128]);

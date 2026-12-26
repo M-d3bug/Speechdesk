@@ -7,12 +7,13 @@ import {InstallSheet} from './components/InstallSheet';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {Player} from './components/Player';
 import {describeOutcome, itemName} from './components/QueueText';
-import {SettingsScreen} from './components/SettingsScreen';
+import {SettingsScreen, type SettingsSection} from './components/SettingsScreen';
 import {SetupScreen} from './components/SetupScreen';
 import {ModelSheet, ToolsSheet} from './components/sheets';
 import {Sidebar} from './components/Sidebar';
 import {ToolResultScreen} from './components/ToolResultScreen';
 import {TranscriptScreen} from './components/TranscriptScreen';
+import {GoHome} from './components/ui';
 import {VideoCaptionPreview} from './components/VideoCaptionPreview';
 import {BatchDoneScreen, WorkingScreen} from './components/WorkScreens';
 import {useDurations} from './hooks/useDurations';
@@ -21,6 +22,7 @@ import {usePWAInstall} from './hooks/usePWAInstall';
 import {decodeMediaToMono} from './services/audioDecoder';
 import {
   clearAllCaches,
+  clearHistory,
   getStorageUsageMB,
   loadHistory,
   removeHistoryItem,
@@ -75,7 +77,7 @@ import {defaultEngineFor} from './utils/modelGuide';
 import {buildFileCacheKey, normalizeWhisperLanguage} from './utils/routing';
 import {
   type AppSettings,
-  limitThreads,
+  limitProfile,
   loadSettings,
   saveSettings,
 } from './utils/settings';
@@ -116,6 +118,7 @@ export default function App() {
     ramGB: 4,
     threads: 1,
     crossOriginIsolated: false,
+    gpuShare: 1,
   });
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
@@ -144,6 +147,7 @@ export default function App() {
   });
 
   const [screen, setScreen] = useState<Screen>('home');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>();
   const [sheet, setSheet] = useState<'model' | 'tools' | 'install' | null>(null);
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [storageMB, setStorageMB] = useState(0);
@@ -203,6 +207,9 @@ export default function App() {
   const pendingAbRestoreRef = useRef<{time: number; play: boolean} | null>(null);
   const uhmPcmCacheRef = useRef<Map<string, Float32Array>>(new Map());
   const screenRef = useRef<Screen>('home');
+  // The screens Back leads to, with home at the bottom
+  const trailRef = useRef<{screens: Screen[]; index: number}>({screens: ['home'], index: 0});
+  const afterLeavingRef = useRef<(() => void) | null>(null);
   const openWhenDoneRef = useRef<string | null>(null);
   const uhmEditRef = useRef(0);
   const resultIdRef = useRef<string | undefined>(undefined);
@@ -217,13 +224,31 @@ export default function App() {
     mediaRef.current?.pause();
   };
 
-  const navigate = (next: Screen, replace = false, resultId?: string) => {
-    const sameScreen = next === screenRef.current;
-    if (sameScreen && !resultId) return;
-    if (replace || sameScreen) window.history.replaceState({screen: next, resultId}, '');
-    else window.history.pushState({screen: next, resultId}, '');
+  const navigate = (next: Screen, replace = next === screenRef.current, detail?: {resultId?: string; section?: SettingsSection}) => {
+    if (next === screenRef.current && !detail) return;
+    const trail = trailRef.current;
+    if (!replace) trail.index += 1;
+    trail.screens[trail.index] = next;
+    const state = {screen: next, index: trail.index, ...detail};
+    if (replace) window.history.replaceState(state, '');
+    else window.history.pushState(state, '');
+    setSettingsSection(detail?.section);
     showScreen(next);
   };
+
+  /** Goes back this many screens at once, and then on to somewhere else. */
+  const leave = (count: number, then: () => void) => {
+    if (count <= 0) {
+      then();
+      return;
+    }
+    afterLeavingRef.current = then;
+    window.history.go(-count);
+  };
+
+  /** Everything opened so far is left behind, so Back never leads to an earlier recording. */
+  const leaveToHome = (then: () => void) => leave(trailRef.current.index, then);
+  const goHome = () => leaveToHome(() => navigate('home', true));
 
   /** Back or Forward to a result: show that one, not whatever was opened last. */
   const restoreResult = (resultId: string) => {
@@ -244,10 +269,24 @@ export default function App() {
   restoreResultRef.current = restoreResult;
 
   useEffect(() => {
-    window.history.replaceState({screen: 'home'}, '');
+    window.history.replaceState({screen: 'home', index: 0}, '');
     const onPopState = (e: PopStateEvent) => {
       setSheet(null);
-      const state = e.state as {screen?: Screen; resultId?: string} | null;
+      const state = e.state as {
+        screen?: Screen;
+        index?: number;
+        resultId?: string;
+        section?: SettingsSection;
+      } | null;
+      trailRef.current.index = state?.index ?? 0;
+      setSettingsSection(state?.section);
+      const afterLeaving = afterLeavingRef.current;
+      if (afterLeaving) {
+        afterLeavingRef.current = null;
+        showScreen(state?.screen ?? 'home');
+        afterLeaving();
+        return;
+      }
       if (state?.resultId) restoreResultRef.current(state.resultId);
       showScreen(state?.screen ?? 'home');
     };
@@ -360,8 +399,8 @@ export default function App() {
   }, [refreshStorageAndHistory]);
 
   const runProfile = useMemo(
-    () => ({...profile, threads: limitThreads(profile.threads, settings.batterySaver)}),
-    [profile, settings.batterySaver],
+    () => limitProfile(profile, settings.workSpeed),
+    [profile, settings.workSpeed],
   );
 
   const handleChangeSettings = (patch: Partial<AppSettings>) => {
@@ -460,7 +499,15 @@ export default function App() {
 
   const openResult = (res: PipelineResult, source?: BatchQueueItem, replace = false) => {
     presentResult(res, source);
-    navigate('result', replace, res.id);
+    navigate('result', replace, {resultId: res.id});
+  };
+
+  /** From the lists beside a result: the new one takes the place of what was open. */
+  const openInstead = (res: PipelineResult, source?: BatchQueueItem) => {
+    const {screens, index} = trailRef.current;
+    let count = 0;
+    while (screens[index - count] === 'result') count += 1;
+    leave(count, () => openResult(res, source));
   };
 
   const openItem = (item: BatchQueueItem, replace = false) => {
@@ -557,6 +604,10 @@ export default function App() {
     }
   }, [abTrack]);
 
+  const showWork = () => {
+    if (screenRef.current !== 'work') leaveToHome(() => navigate('work'));
+  };
+
   const handleAddFiles = (incoming: File[]) => {
     if (incoming.length === 0 || isRunning) return;
     // Away from the current work, recordings that are all finished make room for the new ones.
@@ -564,7 +615,7 @@ export default function App() {
     if (startFresh) uhmPcmCacheRef.current.clear();
     setStripClosed(false);
     setQueue((prev) => appendFilesToQueue(startFresh ? [] : prev, incoming));
-    navigate('work');
+    showWork();
   };
 
   const handleReplaceSingleFile = (nextFiles: File[]) => {
@@ -581,7 +632,7 @@ export default function App() {
   const handleClearQueue = () => {
     uhmPcmCacheRef.current.clear();
     setQueue([]);
-    navigate('home');
+    goHome();
   };
 
   const handleLoadSample = () => {
@@ -591,7 +642,7 @@ export default function App() {
 
   const handleOpenItemById = (id: string) => {
     const item = queue.find((it) => it.id === id);
-    if (item) openItem(item);
+    if (item?.result) openInstead(item.result, item);
   };
 
   const findSourceItem = (res: PipelineResult) => {
@@ -603,12 +654,19 @@ export default function App() {
     return queue.find((it) => res.id.startsWith(fileKey(it.file)));
   };
 
-  const handleOpenHistory = (item: PipelineResult) => openResult(item, findSourceItem(item));
+  const handleOpenHistory = (item: PipelineResult) => openInstead(item, findSourceItem(item));
 
   const handleDeleteHistory = async (id: string) => {
     await removeHistoryItem(id);
     openedRef.current.delete(id);
     if (result?.id === id) setResult(null);
+    await refreshStorageAndHistory();
+  };
+
+  const handleClearHistory = async () => {
+    await clearHistory();
+    openedRef.current.clear();
+    setResult(null);
     await refreshStorageAndHistory();
   };
 
@@ -958,7 +1016,7 @@ export default function App() {
       <div className="lg:hidden shrink-0 flex border-y border-line bg-surface">
         <button
           type="button"
-          onClick={() => (single?.result && !isRunning ? openItem(single) : navigate('work'))}
+          onClick={() => (single?.result && !isRunning ? openInstead(single.result, single) : showWork())}
           className={`row-press flex min-h-[46px] min-w-0 flex-1 items-center gap-3 pl-5 text-left text-sm ${isRunning ? 'pr-5' : 'pr-2'}`}
         >
           <span className="min-w-0 flex-1 truncate">
@@ -1040,10 +1098,16 @@ export default function App() {
         onBack={goBack}
         onOpen={handleOpenHistory}
         onDelete={handleDeleteHistory}
+        onClear={handleClearHistory}
       />
     ),
     settings: () => (
       <SettingsScreen
+        section={settingsSection}
+        onOpenSection={(section, replace) => navigate('settings', replace, {section})}
+        profile={profile}
+        historyCount={history.length}
+        onClearHistory={handleClearHistory}
         settings={settings}
         onChange={handleChangeSettings}
         subtitleWrap={subtitleWrap}
@@ -1181,12 +1245,12 @@ export default function App() {
         history={history}
         openResultId={shown === 'result' ? result?.id : undefined}
         isRunning={isRunning}
-        onHome={() => navigate('home')}
+        onHome={goHome}
         onPick={handleAddFiles}
-        onShowWork={() => navigate('work')}
+        onShowWork={showWork}
         onOpenItem={handleOpenItemById}
         onOpenEarlier={handleOpenHistory}
-        onSeeAll={() => navigate('history')}
+        onSeeAll={() => leaveToHome(() => navigate('history'))}
         onSettings={() => navigate('settings')}
       />
       <div className="flex min-w-0 flex-1 flex-col">
@@ -1205,7 +1269,9 @@ export default function App() {
             className="hidden"
           />
         )}
-        <ErrorBoundary key={shown}>{screens[shown]()}</ErrorBoundary>
+        <ErrorBoundary key={shown}>
+          <GoHome.Provider value={goHome}>{screens[shown]()}</GoHome.Provider>
+        </ErrorBoundary>
       </div>
 
       {sheet === 'model' && (

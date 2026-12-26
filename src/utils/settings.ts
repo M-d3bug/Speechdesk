@@ -1,4 +1,5 @@
 import type {
+  DeviceProfile,
   EngineChoice,
   LufsPreset,
   TimestampGranularity,
@@ -9,6 +10,9 @@ import type {
 import {TRANSCRIPT_FORMAT_META} from './audioMath';
 import {WHISPER_LANGUAGE_OPTIONS} from './routing';
 
+/** How much of the device the models may use. */
+export type WorkSpeed = 'full' | 'shared' | 'saver';
+
 export interface AppSettings {
   /** 'auto' picks Voz, or Whisper on devices too small for Voz. */
   engine: EngineChoice | 'auto';
@@ -18,7 +22,7 @@ export interface AppSettings {
   keepModelLoaded: boolean;
   keepScreenOn: boolean;
   runWithScreenOff: boolean;
-  batterySaver: boolean;
+  workSpeed: WorkSpeed;
   exportFormat: TranscriptFormat;
   lufsPreset: LufsPreset;
   uhmBias: UhmBias;
@@ -36,7 +40,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   keepModelLoaded: false,
   keepScreenOn: true,
   runWithScreenOff: true,
-  batterySaver: false,
+  workSpeed: 'full',
   exportFormat: 'srt',
   lufsPreset: 'spotify',
   uhmBias: 'balanced',
@@ -45,13 +49,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 const SETTINGS_KEY = 'speechdesk_settings_v1';
-const BATTERY_SAVER_THREADS = 2;
+const WORK_LIMITS: Record<WorkSpeed, {threads: number; gpuShare: number}> = {
+  full: {threads: Infinity, gpuShare: 1},
+  shared: {threads: 4, gpuShare: 0.6},
+  saver: {threads: 2, gpuShare: 0.35},
+};
 
 export const TEXT_SIZE_MIN = 12;
 export const TEXT_SIZE_MAX = 28;
 
 const ALLOWED: Partial<Record<keyof AppSettings, readonly unknown[]>> = {
   engine: ['auto', 'voz', 'whisper', 'phonon'],
+  workSpeed: ['full', 'shared', 'saver'],
   whisperSize: ['tiny', 'base', 'small', 'turbo'],
   whisperLanguage: WHISPER_LANGUAGE_OPTIONS.map((o) => o.code),
   timestampGranularity: ['segment', 'word'],
@@ -70,6 +79,8 @@ export function parseSettings(raw: string | null): AppSettings {
   } catch {
     // Corrupt value: use the defaults
   }
+  // The old battery saver switch did not hold back the graphics chip
+  if (saved.batterySaver === true) saved.workSpeed ??= 'shared';
   const entries = Object.entries(DEFAULT_SETTINGS).map(([key, fallback]) => {
     const value = saved[key];
     const allowed = ALLOWED[key as keyof AppSettings];
@@ -95,6 +106,7 @@ export function saveSettings(settings: AppSettings): void {
   }
 }
 
-export function limitThreads(threads: number, batterySaver: boolean): number {
-  return batterySaver ? Math.min(threads, BATTERY_SAVER_THREADS) : threads;
+export function limitProfile(profile: DeviceProfile, speed: WorkSpeed): DeviceProfile {
+  const {threads, gpuShare} = WORK_LIMITS[speed];
+  return {...profile, threads: Math.min(profile.threads, threads), gpuShare};
 }

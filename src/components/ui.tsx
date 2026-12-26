@@ -1,5 +1,5 @@
-import {ChevronDown, ChevronLeft, ChevronRight, X, type LucideIcon} from 'lucide-react';
-import React, {useEffect, useId, useRef} from 'react';
+import {ChevronDown, ChevronLeft, ChevronRight, House, X, type LucideIcon} from 'lucide-react';
+import React, {createContext, useContext, useEffect, useId, useRef, useState} from 'react';
 
 export const IconButton: React.FC<
   React.ButtonHTMLAttributes<HTMLButtonElement> & {icon: LucideIcon; label: string}
@@ -9,9 +9,14 @@ export const IconButton: React.FC<
   </button>
 );
 
+export const GoHome = createContext<() => void>(() => {});
+
 /** Phones only: on a computer the sidebar does this job. */
 export const BackButton: React.FC<{onClick: () => void}> = ({onClick}) => (
-  <IconButton icon={ChevronLeft} label="Back" onClick={onClick} className="lg:hidden" />
+  <div className="flex shrink-0 lg:hidden">
+    <IconButton icon={ChevronLeft} label="Back" onClick={onClick} />
+    <IconButton icon={House} label="Home" onClick={useContext(GoHome)} />
+  </div>
 );
 
 export const ScreenHeader: React.FC<{title: string; onBack: () => void; children?: React.ReactNode}> = ({
@@ -21,7 +26,7 @@ export const ScreenHeader: React.FC<{title: string; onBack: () => void; children
 }) => (
   <header className="shrink-0 flex items-center min-h-[52px] px-2 pt-[env(safe-area-inset-top)] lg:hidden">
     <BackButton onClick={onBack} />
-    <div className="flex-1 min-w-0 truncate font-semibold">{title}</div>
+    <div className="flex-1 min-w-0 truncate pl-1 font-semibold">{title}</div>
     {children}
   </header>
 );
@@ -126,25 +131,63 @@ export function SelectRow<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <label className="row row-press cursor-pointer">
+    <div className="row row-press relative has-focus-visible:outline-2 has-focus-visible:outline-action">
       <RowText label={label} hint={hint} />
-      <span className="relative flex items-center max-w-[58%] text-sub">
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value as T)}
-          className="min-h-[36px] max-w-full appearance-none bg-transparent pr-6 text-right text-ellipsis cursor-pointer [&>option]:bg-surface [&>option]:text-ink"
-        >
-          {options.map(([id, text]) => (
-            <option key={id} value={id}>
-              {text}
-            </option>
-          ))}
-        </select>
-        <ChevronDown className="pointer-events-none absolute right-0 w-4 h-4" aria-hidden="true" />
+      <span aria-hidden="true" className="flex max-w-[58%] items-center gap-1.5 text-sub">
+        <span className="min-w-0 truncate">{options.find(([id]) => id === value)?.[1]}</span>
+        <ChevronDown className="w-4 h-4 shrink-0" />
       </span>
-    </label>
+      {/* Lies over the whole row, so that a click anywhere in it opens the choices */}
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value as T)}
+        className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0 [&>option]:bg-surface [&>option]:text-ink"
+      >
+        {options.map(([id, text]) => (
+          <option key={id} value={id}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
+
+/** Asks once more before it deletes something. */
+export const DeleteButton: React.FC<{label: string; disabled?: boolean; onDelete: () => Promise<unknown>}> = ({
+  label,
+  disabled,
+  onDelete,
+}) => {
+  const [step, setStep] = useState<'idle' | 'asking' | 'busy'>('idle');
+  if (step === 'idle') {
+    return (
+      <button type="button" disabled={disabled} onClick={() => setStep('asking')} className="btn-text text-[15px]">
+        {label}
+      </button>
+    );
+  }
+  const busy = step === 'busy';
+  return (
+    <span className="flex gap-5">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => {
+          setStep('busy');
+          void onDelete().finally(() => setStep('idle'));
+        }}
+        className="btn-text text-[15px] text-error"
+      >
+        {busy ? 'Deleting' : 'Yes, delete'}
+      </button>
+      <button type="button" disabled={busy} onClick={() => setStep('idle')} className="btn-text text-[15px]">
+        Keep
+      </button>
+    </span>
+  );
+};
 
 /** A native dialog, so focus, Escape and the Android back button work without extra code. */
 export const Sheet: React.FC<{title: string; onClose: () => void; children: React.ReactNode}> = ({
