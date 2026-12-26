@@ -3,10 +3,7 @@ import {computeWorkerThreads, deriveDeviceProfile} from '../utils/routing';
 
 export function isMobileDevice(): boolean {
   const nav = navigator as unknown as {userAgentData?: {mobile?: boolean}; userAgent?: string};
-  const agent = nav.userAgent ?? '';
-  if (nav.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(agent)) return true;
-  // iPads, and phones showing the "desktop site", call themselves a computer
-  return !/Windows|CrOS/.test(agent) && navigator.maxTouchPoints > 1 && matchMedia('(pointer: coarse)').matches;
+  return nav.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod/i.test(nav.userAgent ?? '');
 }
 
 export async function detectDeviceProfile(): Promise<DeviceProfile> {

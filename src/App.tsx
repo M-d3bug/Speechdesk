@@ -73,7 +73,7 @@ import {
   buildCompletionNotification,
 } from './utils/notifications';
 import {plural} from './utils/format';
-import {engineFor, whisperSizeFor} from './utils/modelGuide';
+import {defaultEngineFor} from './utils/modelGuide';
 import {buildFileCacheKey, normalizeWhisperLanguage} from './utils/routing';
 import {
   type AppSettings,
@@ -118,7 +118,6 @@ export default function App() {
     ramGB: 4,
     threads: 1,
     crossOriginIsolated: false,
-    isMobile: false,
     gpuShare: 1,
   });
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -393,9 +392,8 @@ export default function App() {
   useEffect(() => {
     detectDeviceProfile().then((p) => {
       setProfile(p);
-      const saved = loadSettings();
-      setEngine(engineFor(saved.engine, p));
-      setWhisperSize(whisperSizeFor(saved.whisperSize, p));
+      const saved = loadSettings().engine;
+      setEngine(saved === 'auto' ? defaultEngineFor(p) : saved);
     });
     refreshStorageAndHistory();
   }, [refreshStorageAndHistory]);
@@ -410,7 +408,7 @@ export default function App() {
     setSettings(next);
     saveSettings(next);
     // New defaults also apply to the options on screen
-    if (patch.engine) setEngine(engineFor(patch.engine, profile));
+    if (patch.engine) setEngine(patch.engine === 'auto' ? defaultEngineFor(profile) : patch.engine);
     if (patch.whisperSize) setWhisperSize(patch.whisperSize);
     if (patch.whisperLanguage) setWhisperLanguage(patch.whisperLanguage);
     if (patch.timestampGranularity) setTimestampGranularity(patch.timestampGranularity);

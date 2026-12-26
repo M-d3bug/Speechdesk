@@ -37,11 +37,8 @@ test('deriveDeviceProfile captures RAM, WebGPU, mobile, and avoids false lowMemo
   assert.equal(desktopNoGpu.threads, 1);
   assert.equal(desktopNoGpu.crossOriginIsolated, false);
 
-  const mobile = deriveDeviceProfile(8, true, true, 7, true, true);
+  const mobile = deriveDeviceProfile(8, false, false, 4, true, true);
   assert.equal(mobile.lowMemory, true);
-  assert.equal(mobile.hasWebGPU, false);
-  assert.equal(mobile.hasWebGPUFp16, false);
-  assert.equal(mobile.threads, 4);
 });
 
 test('formatComputeModeLabel reports WebGPU with thread count, multi-thread CPU, and single-thread CPU', () => {
