@@ -24,7 +24,7 @@ export type SettingsSection = (typeof SECTIONS)[number]['id'];
 
 const SPEED_HINTS: Record<WorkSpeed, string> = {
   full: 'Fastest, but other apps can feel slow meanwhile',
-  shared: 'Phonon and Whisper leave the graphics chip free for part of the time',
+  shared: 'Uses less of the device at once, so it takes longer',
   saver: 'Slowest. The device stays cooler.',
 };
 

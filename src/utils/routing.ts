@@ -153,10 +153,12 @@ export function deriveDeviceProfile(
     // Only enable transient weight repacking on mobile or genuinely tiny (<4 GB) memory devices.
     // Desktop privacy browsers (e.g. Brave farbling) can report deviceMemory = 4 on 16 GB machines.
     lowMemory: isMobile || ramGB < 4,
-    hasWebGPU,
-    hasWebGPUFp16,
+    // A phone needs its one graphics chip to draw the screen, to lock and to switch apps. Models keep it busy for
+    // long stretches and freeze the whole phone, so there they all run on the processor, on half of it at most.
+    hasWebGPU: hasWebGPU && !isMobile,
+    hasWebGPUFp16: hasWebGPUFp16 && !isMobile,
     ramGB,
-    threads: Math.max(1, threads),
+    threads: Math.max(1, isMobile ? Math.min(4, Math.ceil(threads / 2)) : threads),
     crossOriginIsolated,
     gpuShare: 1,
   };

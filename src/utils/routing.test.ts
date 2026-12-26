@@ -37,6 +37,11 @@ test('deriveDeviceProfile captures RAM, WebGPU, mobile, and avoids false lowMemo
   assert.equal(desktopNoGpu.threads, 1);
   assert.equal(desktopNoGpu.crossOriginIsolated, false);
 
+  const phone = deriveDeviceProfile(8, true, true, 7, true, true);
+  assert.deepEqual([phone.hasWebGPU, phone.hasWebGPUFp16, phone.threads], [false, false, 4]);
+  const computer = deriveDeviceProfile(8, true, true, 7, true);
+  assert.deepEqual([computer.hasWebGPU, computer.hasWebGPUFp16, computer.threads], [true, true, 7]);
+
   const mobile = deriveDeviceProfile(8, false, false, 4, true, true);
   assert.equal(mobile.lowMemory, true);
 });

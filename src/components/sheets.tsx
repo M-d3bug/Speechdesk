@@ -105,7 +105,7 @@ export const ModelSheet: React.FC<{
     </div>
     <SelectRow label="Timing" value={p.timing} options={TIMING_OPTIONS} onChange={p.onChangeTiming} />
     <p className="py-3 text-sm text-sub">
-      This device {p.profile.hasWebGPU ? 'has WebGPU, which makes models faster' : 'has no WebGPU, so models run on the processor'}
+      This device {p.profile.hasWebGPU ? 'has WebGPU, which makes models faster' : 'runs models on the processor'}
       {p.profile.threads > 1 ? `, and uses ${p.profile.threads} processor threads.` : '.'}
     </p>
     <button type="button" onClick={p.onClose} className="btn btn-primary w-full">
