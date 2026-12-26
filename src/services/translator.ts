@@ -84,7 +84,6 @@ async function loadStep(
   const ofType = (...types: string[]) => data.filter((_, i) => types.includes(files[i].type));
   return {
     model: ofType('model')[0],
-    lex: ofType('lex')[0],
     vocabs: [...ofType('vocab', 'srcvocab'), ...ofType('trgvocab')],
   };
 }
@@ -111,8 +110,8 @@ async function runModel(
         else if (data.type === 'done') resolve(data.texts);
         else reject(new Error(data.message));
       };
-      const {model, lex, vocabs} = request.model;
-      worker.postMessage(request, [model, lex, ...vocabs]);
+      const {model, vocabs} = request.model;
+      worker.postMessage(request, [model, ...vocabs]);
     });
   } finally {
     worker.terminate();

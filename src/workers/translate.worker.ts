@@ -2,7 +2,6 @@ import engineCode from '@browsermt/bergamot-translator/worker/bergamot-translato
 
 export interface TranslationModelData {
   model: ArrayBuffer;
-  lex: ArrayBuffer;
   /** One for both languages, or one for each. */
   vocabs: ArrayBuffer[];
 }
@@ -71,7 +70,7 @@ function startEngine(wasm: ArrayBuffer): Promise<Engine> {
   });
 }
 
-function loadModel(engine: Engine, {model, lex, vocabs}: TranslationModelData): Engine {
+function loadModel(engine: Engine, {model, vocabs}: TranslationModelData): Engine {
   const toMemory = (data: ArrayBuffer, alignment: number) => {
     const memory = new engine.AlignedMemory(data.byteLength, alignment);
     memory.getByteArrayView().set(new Int8Array(data));
@@ -79,7 +78,8 @@ function loadModel(engine: Engine, {model, lex, vocabs}: TranslationModelData): 
   };
   const vocabList = new engine.AlignedMemoryList();
   for (const vocab of vocabs) vocabList.push_back(toMemory(vocab, 64));
-  return new engine.TranslationModel(CONFIG, toMemory(model, 256), toMemory(lex, 64), vocabList, null);
+  // Without the usual shortlist of likely words: in short texts it leaves out the right one, which gives broken words
+  return new engine.TranslationModel(CONFIG, toMemory(model, 256), null, vocabList, null);
 }
 
 self.onmessage = async (e: MessageEvent<TranslateRequest>) => {

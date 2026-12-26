@@ -57,7 +57,7 @@ test('every language can be translated in both directions, from at least two cop
     if (code === 'en') continue;
     for (const step of [`${code}>en`, `en>${code}`]) {
       const types = models[step].map((f) => f.type).sort().join();
-      assert.ok(['lex,model,vocab', 'lex,model,srcvocab,trgvocab'].includes(types), `${step} ${types}`);
+      assert.ok(['model,vocab', 'model,srcvocab,trgvocab'].includes(types), `${step} ${types}`);
       for (const f of models[step]) {
         assert.match(f.sha256, /^[0-9a-f]{64}$/);
         assert.ok(f.copies.length >= 2, step);
