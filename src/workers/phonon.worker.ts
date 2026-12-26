@@ -89,8 +89,15 @@ async function disposeAllSessions() {
   cachedHann400 = null;
 }
 
+/** Set while a recording is worked on, from the moment the model goes to the graphics chip. */
+let working: Promise<void> | null = null;
+let stopping = false;
+
 self.onmessage = async (e: MessageEvent<PhononMsg>) => {
   if (e.data.type === 'dispose') {
+    // Ending in the middle of a piece would keep about 2 GB in use, so finish that piece first.
+    stopping = true;
+    await working;
     await disposeAllSessions();
     (self as unknown as Worker).postMessage({type: 'disposed'});
     return;
@@ -98,6 +105,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
 
   const {samples, useWebGPU, threads, maxWindowSec, gpuShare} = e.data;
 
+  let finished = () => {};
   try {
     ort.env.wasm.simd = true;
     ort.env.wasm.proxy = false;
@@ -177,6 +185,7 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
       cachedLayoutAttempted = 'NCHW';
 
       const encBuf = await getEncoderBuf();
+      working = new Promise((resolve) => (finished = resolve));
       if (cachedProvider === 'webgpu') {
         postStatus('Getting Phonon ready', 'prepare');
         try {
@@ -217,7 +226,9 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
     const words: WordSpan[] = [];
     const inferStartMs = performance.now();
 
+    working ??= new Promise((resolve) => (finished = resolve));
     for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+      if (stopping) return;
       const win = windows[chunkIdx];
       const slice = win.samples;
       postStatus(
@@ -312,6 +323,9 @@ self.onmessage = async (e: MessageEvent<PhononMsg>) => {
       type: 'error',
       message: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    working = null;
+    finished();
   }
 };
 

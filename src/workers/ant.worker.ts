@@ -96,6 +96,10 @@ interface ActiveAntEntry {
   model: DisposableAnt;
 }
 
+const REST_MS = 1000;
+/** The library waits one second for an answer, and then there is the rest. */
+const RELEASE_MS = 3000;
+
 const LABELS: Record<AntMode, string> = {
   clear: 'Clear',
   ear: 'Ear',
@@ -106,6 +110,36 @@ const LABELS: Record<AntMode, string> = {
 
 let activeAnt: ActiveAntEntry | null = null;
 
+/** Workers started by the library, until it has ended them. */
+const running = new Set<Worker>();
+const NativeWorker = self.Worker;
+self.Worker = class extends NativeWorker {
+  constructor(url: string | URL, options?: WorkerOptions) {
+    super(url, options);
+    running.add(this);
+  }
+  /**
+   * The library ends its worker in the same moment as the model's threads stop. When the model used the graphics
+   * chip, the browser then never frees its memory, about 500 MB each time. A short rest in between avoids that.
+   * 60 ms was enough on a computer on battery, so this leaves plenty for a slow phone.
+   */
+  terminate() {
+    setTimeout(() => {
+      super.terminate();
+      running.delete(this);
+    }, REST_MS);
+  }
+};
+
+/** Ends everything the library started, and waits until it is gone. */
+async function releaseMemory() {
+  disposeActive();
+  // Also one that is still loading, which has no model to dispose yet
+  for (const worker of running) worker.postMessage({stop: true});
+  const deadline = performance.now() + RELEASE_MS;
+  while (running.size > 0 && performance.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+}
+
 function post(msg: AntWorkerResponse, transfer: Transferable[] = []) {
   (self as unknown as Worker).postMessage(msg, transfer);
 }
@@ -114,8 +148,8 @@ function postStatus(text: string, phase: JobStatus['phase'], fraction?: number) 
   post({type: 'status', text, phase, fraction});
 }
 
-function disposeActive(): boolean {
-  if (!activeAnt) return false;
+function disposeActive() {
+  if (!activeAnt) return;
   const {model} = activeAnt;
   activeAnt = null;
   try {
@@ -123,7 +157,6 @@ function disposeActive(): boolean {
   } catch {
     // Ignore double-dispose errors
   }
-  return true;
 }
 
 function makeLoadOpts(params: AntLoadParams, label: string) {
@@ -156,9 +189,7 @@ async function getOrLoadModel<T extends DisposableAnt>(
   ) {
     return {model: activeAnt.model as T, loadMs: 0};
   }
-  if (disposeActive()) {
-    await new Promise((r) => setTimeout(r, 80));
-  }
+  if (activeAnt) await releaseMemory();
   const loadStart = performance.now();
   const model = await loadAntWithRetry(LABELS[mode], loader, {
     onRetry: (statusText) => {
@@ -185,11 +216,7 @@ function toTransferable(samples: Float32Array): Float32Array {
 
 self.onmessage = async (e: MessageEvent<AntWorkerRequest>) => {
   if (e.data.type === 'dispose') {
-    const hadModel = disposeActive();
-    // Allow nested antpar kernel threads to stop cleanly before the host terminates this worker.
-    if (hadModel) {
-      await new Promise((r) => setTimeout(r, 120));
-    }
+    await releaseMemory();
     post({type: 'disposed'});
     return;
   }

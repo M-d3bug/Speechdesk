@@ -66,7 +66,14 @@ let warmPhononWorker: Worker | null = null;
 let warmWhisperWorker: Worker | null = null;
 let warmThreads = 0;
 
-function releaseWorkerGracefully(worker: Worker | null, timeoutMs = 1200): Promise<void> {
+/** Longer than the workers themselves take at most. Ending one too early keeps its memory in use. */
+const RELEASE_TIMEOUT_MS = 4000;
+/** Phonon first finishes the piece it is working on, which takes a while on a slow device. */
+const PHONON_RELEASE_TIMEOUT_MS = 30000;
+/** Workers on their way out. The next model waits for them, so that two are never in memory together. */
+let releasing: Promise<void> = Promise.resolve();
+
+function releaseWorkerGracefully(worker: Worker | null, timeoutMs = RELEASE_TIMEOUT_MS): Promise<void> {
   if (!worker) return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
@@ -94,35 +101,28 @@ function releaseWorkerGracefully(worker: Worker | null, timeoutMs = 1200): Promi
   });
 }
 
-export function disposeWarmAntModel(): void {
-  if (warmAntWorker) {
-    warmAntWorker.onmessage = null;
-    warmAntWorker.onerror = null;
-    warmAntWorker.terminate();
-    warmAntWorker = null;
-  }
+function releaseInBackground(worker: Worker | null, timeoutMs?: number) {
+  const release = releaseWorkerGracefully(worker, timeoutMs);
+  releasing = releasing.then(() => release);
 }
 
-export async function disposeWarmAntModelAsync(timeoutMs = 1200): Promise<void> {
+export function disposeWarmAntModel(): void {
+  releaseInBackground(warmAntWorker);
+  warmAntWorker = null;
+}
+
+export async function disposeWarmAntModelAsync(): Promise<void> {
   const ant = warmAntWorker;
   warmAntWorker = null;
-  await releaseWorkerGracefully(ant, timeoutMs);
+  await Promise.all([releasing, releaseWorkerGracefully(ant)]);
 }
 
 export function disposeWarmWorkers(): void {
   disposeWarmAntModel();
-  if (warmPhononWorker) {
-    warmPhononWorker.onmessage = null;
-    warmPhononWorker.onerror = null;
-    warmPhononWorker.terminate();
-    warmPhononWorker = null;
-  }
-  if (warmWhisperWorker) {
-    warmWhisperWorker.onmessage = null;
-    warmWhisperWorker.onerror = null;
-    warmWhisperWorker.terminate();
-    warmWhisperWorker = null;
-  }
+  releaseInBackground(warmPhononWorker);
+  warmPhononWorker = null;
+  releaseInBackground(warmWhisperWorker);
+  warmWhisperWorker = null;
 }
 
 export async function disposeWarmWorkersAsync(): Promise<void> {
@@ -133,9 +133,9 @@ export async function disposeWarmWorkersAsync(): Promise<void> {
   warmPhononWorker = null;
   warmWhisperWorker = null;
   await Promise.all([
-    releaseWorkerGracefully(ant, 1200),
-    releaseWorkerGracefully(phonon, 1200),
-    releaseWorkerGracefully(whisper, 1200),
+    releaseWorkerGracefully(ant),
+    releaseWorkerGracefully(phonon),
+    releaseWorkerGracefully(whisper),
   ]);
 }
 
@@ -218,7 +218,7 @@ async function runAntWorker<T extends AntMode>(
 
     const onAbort = () => {
       cleanup();
-      worker.terminate();
+      releaseInBackground(worker);
       if (warmAntWorker === worker) warmAntWorker = null;
       reject(new DOMException('Cancelled', 'AbortError'));
     };
@@ -238,14 +238,14 @@ async function runAntWorker<T extends AntMode>(
         resolve(msg.result as Extract<AntWorkerResult, {mode: T}>);
       } else if (msg.type === 'error') {
         cleanup();
-        worker.terminate();
+        releaseInBackground(worker);
         if (warmAntWorker === worker) warmAntWorker = null;
         reject(new Error(msg.message));
       }
     };
     worker.onerror = (err) => {
       cleanup();
-      worker.terminate();
+      releaseInBackground(worker);
       if (warmAntWorker === worker) warmAntWorker = null;
       reject(new Error(err.message || 'Ant worker failed.'));
     };
@@ -361,6 +361,7 @@ async function runJob(
   // A loaded runtime cannot change its thread count, so start over when battery saver was toggled.
   if (warmThreads !== profile.threads) await disposeWarmWorkersAsync();
   warmThreads = profile.threads;
+  await releasing;
 
   if (!file) throw new Error('Please choose an audio or video file first.');
   checkAborted(signal);
@@ -415,7 +416,7 @@ async function runJob(
       return res;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        await disposeWarmAntModelAsync(1200);
+        disposeWarmAntModel();
       }
     }
   }
@@ -468,7 +469,7 @@ async function runJob(
       return res;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        await disposeWarmAntModelAsync(1200);
+        disposeWarmAntModel();
       }
     }
   }
@@ -500,7 +501,7 @@ async function runJob(
       succeeded = true;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        await disposeWarmAntModelAsync(1200);
+        disposeWarmAntModel();
       }
     }
 
@@ -553,7 +554,7 @@ async function runJob(
       succeeded = true;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        await disposeWarmAntModelAsync(1200);
+        disposeWarmAntModel();
       }
     }
 
@@ -608,12 +609,12 @@ async function runJob(
       succeeded = true;
     } finally {
       if (!keepAntWarm || !succeeded) {
-        await disposeWarmAntModelAsync(1200);
+        disposeWarmAntModel();
       }
     }
   } else {
     // Free any warm Ant worker and its nested threads/WebGPU before allocating heavy ORT ASR workers.
-    await disposeWarmAntModelAsync(1200);
+    await disposeWarmAntModelAsync();
 
     if (engineUsed === 'phonon-2.5') {
       if (warmWhisperWorker) {
@@ -718,7 +719,7 @@ function runPhononWorker(
 
     const onAbort = () => {
       cleanup();
-      worker.terminate();
+      releaseInBackground(worker, PHONON_RELEASE_TIMEOUT_MS);
       if (warmPhononWorker === worker) warmPhononWorker = null;
       reject(new DOMException('Cancelled', 'AbortError'));
     };

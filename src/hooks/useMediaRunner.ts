@@ -225,7 +225,7 @@ export function useMediaRunner({
         }
 
         stageTimings.push({mode: step, ms: Math.round(performance.now() - stageStartedAt)});
-        if (!isLastStep) await disposeWarmAntModelAsync(1200);
+        if (!isLastStep) await disposeWarmAntModelAsync();
       }
     } catch (err) {
       cancelled = isAbort(err);

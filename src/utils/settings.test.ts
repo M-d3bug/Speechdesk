@@ -46,7 +46,7 @@ test('limitProfile lowers the threads and the share of the graphics chip', () =>
     return [limited.threads, limited.gpuShare];
   };
   assert.deepEqual(limits(7, 'full'), [7, 1]);
-  assert.deepEqual(limits(7, 'shared'), [4, 0.6]);
+  assert.deepEqual(limits(7, 'shared'), [2, 0.6]);
   assert.deepEqual(limits(7, 'saver'), [2, 0.35]);
   assert.deepEqual(limits(1, 'saver'), [1, 0.35]);
 });

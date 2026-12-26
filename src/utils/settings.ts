@@ -51,7 +51,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
 const SETTINGS_KEY = 'speechdesk_settings_v1';
 const WORK_LIMITS: Record<WorkSpeed, {threads: number; gpuShare: number}> = {
   full: {threads: Infinity, gpuShare: 1},
-  shared: {threads: 4, gpuShare: 0.6},
+  // With 2 threads, Voz works on the graphics chip alone. With more it keeps the processor busy at the same time.
+  shared: {threads: 2, gpuShare: 0.6},
   saver: {threads: 2, gpuShare: 0.35},
 };
 
