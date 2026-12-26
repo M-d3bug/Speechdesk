@@ -53,7 +53,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <span className="hidden lg:inline">Drop your recordings here</span>
         </h1>
         <p className="text-sub lg:text-lg text-pretty">
-          Pick one, or a whole batch. Audio or video. Everything stays on this device.
+          Audio or video, one or many. Everything stays on this device.
         </p>
         <div className="mt-2 flex flex-col items-center gap-1 lg:flex-row lg:gap-6">
           <FilePicker

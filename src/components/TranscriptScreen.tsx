@@ -9,6 +9,7 @@ import {
 } from '../utils/audioMath';
 import {displayName, formatClock, formatLength, plural} from '../utils/format';
 import {computeFollowScrollTop, findActivePlaybackIndex} from '../utils/playbackSync';
+import {ENGINE_NAMES} from '../utils/recordings';
 import {getLanguageDisplayName} from '../utils/routing';
 import {
   findMatchingLineIndices,
@@ -21,7 +22,8 @@ import {ExportSheet, SpeakersSheet, speakersIn} from './sheets';
 import {ActionRow, BackButton, IconButton, Sheet, SwitchRow} from './ui';
 
 const MARK = 'bg-mark text-on-mark box-decoration-clone px-1 -mx-1 py-[3px]';
-const ENGINE_NAMES = {voz: 'Voz', 'phonon-2.5': 'Phonon', whisper: 'Whisper'} as const;
+/** Scrolling by hand holds the text still for a moment. */
+const FOLLOW_REST_MS = 4000;
 
 const EditableLine: React.FC<{index: number; value: string; onCommit: (next: string) => void}> = ({
   index,
@@ -199,6 +201,8 @@ interface TranscriptScreenProps {
   isRunning: boolean;
   textSize: number;
   onChangeTextSize: (px: number) => void;
+  followPlayback: boolean;
+  onChangeFollowPlayback: (on: boolean) => void;
   exportFormat: TranscriptFormat;
   subtitleWrap: SubtitleWrapOptions;
   onChangeSubtitleWrap: (wrap: SubtitleWrapOptions) => void;
@@ -217,7 +221,7 @@ interface TranscriptScreenProps {
   /** Undefined when the recording has no picture. */
   showVideo?: boolean;
   onChangeShowVideo: (on: boolean) => void;
-  onOtherTools: () => void;
+  onTranslate: () => void;
   onTranscribeAgain: () => void;
   onBack: () => void;
   strip: React.ReactNode;
@@ -238,7 +242,8 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
   const [replaceNotice, setReplaceNotice] = useState('');
   const [copied, setCopied] = useState(false);
   const [matchCursor, setMatchCursor] = useState(0);
-  const [autoFollow, setAutoFollow] = useState(true);
+  const {followPlayback} = props;
+  const heldUntilRef = useRef(0);
   const scrollRef = useRef<HTMLElement | null>(null);
   const rowRefs = useRef<Map<number, HTMLElement | null>>(new Map());
   const lastFollowedRef = useRef('');
@@ -285,30 +290,25 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
   const activeIdx = view === 'words' ? activeWordIdx : activeLineIdx;
 
   useEffect(() => {
-    if (!autoFollow || isEditing || searchQuery.trim() || activeIdx < 0) return;
+    if (!followPlayback || isEditing || searchQuery.trim() || activeIdx < 0) return;
+    if (performance.now() < heldUntilRef.current) return;
     const key = `${view}:${activeIdx}`;
     if (lastFollowedRef.current === key) return;
     lastFollowedRef.current = key;
     scrollToRow(activeIdx, 0.32, false);
-  }, [view, activeIdx, autoFollow, isEditing, searchQuery]);
+  }, [view, activeIdx, followPlayback, isEditing, searchQuery]);
 
   useEffect(() => setMatchCursor(0), [searchQuery]);
 
-  const changeAutoFollow = (on: boolean) => {
-    setAutoFollow(on);
-    lastFollowedRef.current = '';
-    if (on && activeIdx >= 0) scrollToRow(activeIdx, 0.32, true);
-  };
-
   const pauseFollow = () => {
-    if (autoFollow) setAutoFollow(false);
+    heldUntilRef.current = performance.now() + FOLLOW_REST_MS;
   };
 
   const jumpToMatch = (delta: number) => {
     if (matches.length === 0) return;
     const next = (matchCursor + delta + matches.length) % matches.length;
     setMatchCursor(next);
-    setAutoFollow(false);
+    pauseFollow();
     onSeek(lines[matches[next]].start);
     scrollToRow(matches[next], 0.35, true);
   };
@@ -349,7 +349,7 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
   };
 
   const seekToRow = useStableCallback((sec: number) => {
-    setAutoFollow(true);
+    heldUntilRef.current = 0;
     lastFollowedRef.current = '';
     onSeek(sec);
   });
@@ -368,9 +368,9 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
   );
   const hasWords = result.words.length > 0;
   const facts = [
-    result.engineUsed && `Made with ${ENGINE_NAMES[result.engineUsed]}`,
-    result.language && `in ${getLanguageDisplayName(result.language)}`,
-    result.processingMs && `took ${formatLength(Math.max(1, result.processingMs / 1000))}`,
+    result.engineUsed && !result.translatedTo && `Made with ${ENGINE_NAMES[result.engineUsed]}`,
+    result.language && !result.translatedTo && `in ${getLanguageDisplayName(result.language)}`,
+    result.processingMs && !result.translatedTo && `took ${formatLength(Math.max(1, result.processingMs / 1000))}`,
     plural(result.words.length, 'word'),
   ];
 
@@ -592,6 +592,14 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                   </span>
                 </label>
                 <ActionRow
+                  label="Translate"
+                  disabled={props.isRunning}
+                  onClick={() => {
+                    setSheet(null);
+                    props.onTranslate();
+                  }}
+                />
+                <ActionRow
                   label="Edit text"
                   onClick={() => {
                     setView('phrases');
@@ -622,7 +630,7 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                     setView(on ? 'words' : 'phrases');
                   }}
                 />
-                <SwitchRow label="Follow along while playing" checked={autoFollow} onChange={changeAutoFollow} />
+                <SwitchRow label="Follow along while playing" checked={followPlayback} onChange={props.onChangeFollowPlayback} />
               </>
             )}
             {props.showVideo !== undefined && (
@@ -631,29 +639,12 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
             {props.playOriginal !== undefined && (
               <SwitchRow
                 label="Play the original sound"
-                hint="Instead of the cleaned version"
                 checked={props.playOriginal}
                 onChange={props.onChangePlayOriginal}
               />
             )}
-            {props.canContinue && (
-              <>
-                <ActionRow
-                  label="Transcribe again"
-                  hint="With another model or other settings"
-                  disabled={props.isRunning}
-                  onClick={props.onTranscribeAgain}
-                />
-                <ActionRow
-                  label="Do something else with it"
-                  hint="Clean the sound, remove ums, see who speaks"
-                  disabled={props.isRunning}
-                  onClick={() => {
-                    setSheet(null);
-                    props.onOtherTools();
-                  }}
-                />
-              </>
+            {props.canContinue && !result.translatedTo && (
+              <ActionRow label="Transcribe again" disabled={props.isRunning} onClick={props.onTranscribeAgain} />
             )}
           </div>
           <p className="pt-3 text-sm text-sub">{facts.filter(Boolean).join(', ')}.</p>

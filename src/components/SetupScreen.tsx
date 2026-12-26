@@ -2,14 +2,15 @@ import {Equal, X} from 'lucide-react';
 import React, {useRef, useState} from 'react';
 import type {AppMode, BatchQueueItem, EngineChoice, WhisperSize} from '../types';
 import {formatClock, formatLength, plural} from '../utils/format';
+import {getModelNote} from '../utils/modelGuide';
 import {WHISPER_LANGUAGE_OPTIONS} from '../utils/routing';
 import {FINISHED, describeResult, itemName} from './QueueText';
 import {ActionRow, ChoiceRow, FilePicker, Footer, IconButton, ScreenHeader, SectionTitle} from './ui';
 
-const EXTRAS: Array<{step: AppMode; label: string; hint: string}> = [
-  {step: 'clear', label: 'Clean up the sound', hint: 'For noisy or uneven recordings'},
-  {step: 'uhm', label: 'Remove ums and uhs', hint: 'The transcript follows the shorter audio'},
-  {step: 'who', label: 'Label who is speaking', hint: 'For meetings and interviews'},
+const EXTRAS: Array<{step: AppMode; label: string}> = [
+  {step: 'clear', label: 'Clean up the sound'},
+  {step: 'uhm', label: 'Remove ums and uhs'},
+  {step: 'who', label: 'Label who is speaking'},
 ];
 
 export const WHISPER_SIZE_LABELS: Record<WhisperSize, string> = {
@@ -57,15 +58,13 @@ export const SetupScreen: React.FC<SetupScreenProps> = (props) => {
   const doneSteps = [...new Set(queue.flatMap((it) => it.chainSteps ?? []))].filter((s) => s !== 'transcribe');
 
   const modelHint =
-    engine === 'voz'
-      ? 'Fastest, for European languages'
-      : engine === 'phonon'
-        ? 'A second opinion, best on computers'
-        : `${WHISPER_SIZE_LABELS[props.whisperSize]}, ${
-            extras.includes('ear')
-              ? 'finds the language first'
-              : languageLabel(props.whisperLanguage).replace('Any', 'any')
-          }`;
+    engine !== 'whisper'
+      ? getModelNote(engine, props.whisperSize)
+      : `${WHISPER_SIZE_LABELS[props.whisperSize]}, ${
+          extras.includes('ear')
+            ? 'finds the language first'
+            : languageLabel(props.whisperLanguage).replace('Any', 'any')
+        }`;
 
   const actions = (
     <>
@@ -77,7 +76,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = (props) => {
           : `Transcribe ${plural(pending, 'recording')}`}
       </button>
       <button type="button" onClick={props.onOtherTools} className="btn-text">
-        {single ? 'Do something else with it' : 'Do something else with them'}
+        Do something else
       </button>
     </>
   );
@@ -141,12 +140,11 @@ export const SetupScreen: React.FC<SetupScreenProps> = (props) => {
                 {single ? 'Before transcribing' : `Do this to ${pending === 2 ? 'both' : `all ${pending}`} first`}
               </SectionTitle>
               <div className="rows">
-                {EXTRAS.map(({step, label, hint}) => (
+                {EXTRAS.map(({step, label}) => (
                   <ChoiceRow
                     key={step}
                     type="checkbox"
                     label={label}
-                    hint={hint}
                     checked={extras.includes(step)}
                     onChange={(on) =>
                       props.onChangeExtras(on ? [...extras, step] : extras.filter((s) => s !== step))

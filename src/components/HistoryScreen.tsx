@@ -37,7 +37,7 @@ interface HistoryScreenProps {
   strip: React.ReactNode;
   onBack: () => void;
   onOpen: (item: PipelineResult) => void;
-  onDelete: (id: string) => void;
+  onDelete: (item: PipelineResult) => void;
   onClear: () => Promise<void>;
 }
 
@@ -51,7 +51,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({items, strip, onBac
         <div className="mt-1.5 mb-2 flex min-h-[44px] flex-wrap items-center justify-between gap-x-5">
           <p className="text-[15px] text-sub text-pretty">
             {items.length === 0
-              ? 'Finished transcripts show up here, ready to open offline.'
+              ? 'Finished recordings show up here.'
               : 'The last 20 are kept on this device.'}
           </p>
           {items.length > 0 && <DeleteButton label="Delete all" onDelete={onClear} />}
@@ -64,7 +64,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({items, strip, onBac
                 <IconButton
                   icon={Trash2}
                   label={`Delete ${displayName(item.fileName)}`}
-                  onClick={() => onDelete(item.id)}
+                  onClick={() => onDelete(item)}
                   className="-mr-3 text-sub"
                 />
               </li>

@@ -218,7 +218,7 @@ export const BatchDoneScreen: React.FC<BatchDoneScreenProps> = ({
               Add more recordings
             </FilePicker>
             <button type="button" onClick={onOtherTools} className="btn-text">
-              Do something else with them
+              Do something else
             </button>
             <button type="button" onClick={onStartOver} className="btn-text">
               Start over with other settings

@@ -1,7 +1,6 @@
 import React, {useState} from 'react';
 import type {
   AppMode,
-  DeviceProfile,
   EngineChoice,
   PipelineResult,
   SubtitleWrapOptions,
@@ -23,8 +22,8 @@ const ENGINES: Array<{id: EngineChoice; label: string}> = [
 ];
 
 export const TIMING_OPTIONS = [
-  ['segment', 'By phrase, faster'],
-  ['word', 'By word, more exact'],
+  ['segment', 'By phrase'],
+  ['word', 'By word'],
 ] as const satisfies ReadonlyArray<readonly [TimestampGranularity, string]>;
 
 export const LANGUAGE_OPTIONS = WHISPER_LANGUAGE_OPTIONS.map((o) => [o.code, languageLabel(o.code)] as const);
@@ -47,30 +46,18 @@ export const ModelSheet: React.FC<{
   onChangeTiming: (timing: TimestampGranularity) => void;
   findLanguageFirst: boolean;
   onChangeFindLanguageFirst: (on: boolean) => void;
-  profile: DeviceProfile;
   onClose: () => void;
 }> = (p) => (
   <Sheet title="Choose a model" onClose={p.onClose}>
     <div role="radiogroup" aria-label="Model">
       {ENGINES.map(({id, label}) => {
-        const note = getModelNote('transcribe', id, p.whisperSize);
         return (
           <React.Fragment key={id}>
             <ChoiceRow
               type="radio"
               name="engine"
               label={label}
-              hint={
-                p.engine === id ? (
-                  <>
-                    {note.bestFor} {note.keepInMind}
-                  </>
-                ) : id === 'whisper' ? (
-                  'More than 99 languages, in four sizes.'
-                ) : (
-                  note.bestFor
-                )
-              }
+              hint={getModelNote(id, p.whisperSize)}
               checked={p.engine === id}
               onChange={() => p.onChangeEngine(id)}
             />
@@ -92,7 +79,7 @@ export const ModelSheet: React.FC<{
                   <ChoiceRow
                     type="checkbox"
                     label="Find the language first"
-                    hint="A separate check for each recording. Slower, but safer with mixed languages."
+                    hint="Slower"
                     checked={p.findLanguageFirst}
                     onChange={p.onChangeFindLanguageFirst}
                   />
@@ -104,11 +91,7 @@ export const ModelSheet: React.FC<{
       })}
     </div>
     <SelectRow label="Timing" value={p.timing} options={TIMING_OPTIONS} onChange={p.onChangeTiming} />
-    <p className="py-3 text-sm text-sub">
-      This device {p.profile.hasWebGPU ? 'has WebGPU, which makes models faster' : 'runs models on the processor'}
-      {p.profile.threads > 1 ? `, and uses ${p.profile.threads} processor threads.` : '.'}
-    </p>
-    <button type="button" onClick={p.onClose} className="btn btn-primary w-full">
+    <button type="button" onClick={p.onClose} className="btn btn-primary mt-4 w-full">
       Use {ENGINES.find((e) => e.id === p.engine)!.label}
     </button>
   </Sheet>
@@ -123,36 +106,36 @@ const TOOLS: Array<{mode: AppMode; label: string}> = [
 ];
 
 export const ToolsSheet: React.FC<{
-  intro: string;
+  title: string;
   /** The tool whose result is on screen, or 'transcribe' before anything has run. */
   except: AppMode;
+  /** The recording itself is still at hand, not just its text. */
+  hasRecording: boolean;
+  /** Present when there is text to translate. */
+  onTranslate?: () => void;
   onPick: (mode: AppMode) => void;
   onClose: () => void;
-}> = ({intro, except, onPick, onClose}) => (
-  <Sheet title="Do something else" onClose={onClose}>
-    <p className="pb-2 text-[15px] text-sub text-pretty">{intro}</p>
+}> = ({title, except, hasRecording, onTranslate, onPick, onClose}) => (
+  <Sheet title={title} onClose={onClose}>
     <div className="rows">
-      {TOOLS.filter((t) => t.mode !== except).map(({mode, label}) => (
-        <ActionRow
-          key={mode}
-          label={label}
-          hint={mode === 'transcribe' ? 'With the model you chose' : getModelNote(mode, 'voz', 'base').bestFor}
-          onClick={() => onPick(mode)}
-        />
-      ))}
+      {onTranslate && <ActionRow label="Translate" onClick={onTranslate} />}
+      {hasRecording &&
+        TOOLS.filter((t) => t.mode !== except).map(({mode, label}) => (
+          <ActionRow key={mode} label={label} onClick={() => onPick(mode)} />
+        ))}
     </div>
   </Sheet>
 );
 
 const FORMATS: Array<{id: TranscriptFormat; label: string; hint: string}> = [
-  {id: 'srt', label: 'Subtitles', hint: 'SRT, for most video apps'},
-  {id: 'vtt', label: 'Web subtitles', hint: 'VTT, for websites'},
-  {id: 'txt', label: 'Plain text', hint: 'TXT, just the words'},
-  {id: 'json', label: 'Data', hint: 'JSON, with every timing'},
-  {id: 'md', label: 'Notes', hint: 'Markdown, for note apps'},
-  {id: 'csv', label: 'Spreadsheet', hint: 'CSV, one phrase in each row'},
-  {id: 'ass', label: 'Styled subtitles', hint: 'ASS, for subtitle editors'},
-  {id: 'lrc', label: 'Synced lyrics', hint: 'LRC, for music players'},
+  {id: 'srt', label: 'Subtitles', hint: 'SRT'},
+  {id: 'vtt', label: 'Web subtitles', hint: 'VTT'},
+  {id: 'txt', label: 'Plain text', hint: 'TXT'},
+  {id: 'json', label: 'Data', hint: 'JSON'},
+  {id: 'md', label: 'Notes', hint: 'MD'},
+  {id: 'csv', label: 'Spreadsheet', hint: 'CSV'},
+  {id: 'ass', label: 'Styled subtitles', hint: 'ASS'},
+  {id: 'lrc', label: 'Synced lyrics', hint: 'LRC'},
 ];
 const COMMON_COUNT = 4;
 
@@ -223,7 +206,6 @@ export const SpeakersSheet: React.FC<{
   onClose: () => void;
 }> = ({result, onChange, onClose}) => (
   <Sheet title="Rename speakers" onClose={onClose}>
-    <p className="pb-3 text-[15px] text-sub">Names also appear in everything you export.</p>
     <div className="flex flex-col gap-3 pb-4">
       {speakersIn(result).map((speaker) => (
         <label key={speaker} className="flex items-center gap-3">

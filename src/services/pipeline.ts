@@ -29,7 +29,7 @@ import type {
   AntWorkerResult,
 } from '../workers/ant.worker';
 import {decodeMediaToMono} from './audioDecoder';
-import {requestPersistentStorage, saveResultToHistory} from './cache';
+import {requestPersistentStorage} from './cache';
 import {isMobileDevice} from './device';
 
 export interface PredecodedPcm16k {
@@ -57,7 +57,6 @@ export interface RunOptions {
   /** When true, keep the loaded Ant model warm in memory for subsequent calls in the same batch stage. */
   keepAntWarm?: boolean;
   /** False for a step whose result is only the input of the next one. */
-  saveToHistory: boolean;
   onProgress: (update: ProgressUpdate) => void;
 }
 
@@ -411,7 +410,6 @@ async function runJob(
         measuredLUFS: enhanced.measuredLUFS,
         outputWavBlob: wav,
       };
-      if (opts.saveToHistory) await saveResultToHistory(res);
       succeeded = true;
       return res;
     } finally {
@@ -464,7 +462,6 @@ async function runJob(
         turns: [],
         fillers: [],
       };
-      if (opts.saveToHistory) await saveResultToHistory(res);
       succeeded = true;
       return res;
     } finally {
@@ -523,7 +520,6 @@ async function runJob(
       fillers,
       outputWavBlob: skipUnchangedChainedWav ? undefined : encodeWavBlob(cutAudio, 16000),
     };
-    if (opts.saveToHistory) await saveResultToHistory(res);
     return res;
   }
 
@@ -568,7 +564,6 @@ async function runJob(
       turns,
       fillers: [],
     };
-    if (opts.saveToHistory) await saveResultToHistory(res);
     return res;
   }
 
@@ -689,7 +684,6 @@ async function runJob(
     processingMs,
   };
 
-  if (opts.saveToHistory) await saveResultToHistory(result);
   return result;
 }
 

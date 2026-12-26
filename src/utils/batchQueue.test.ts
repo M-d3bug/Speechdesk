@@ -165,3 +165,12 @@ test('moveQueueItem reorders items safely and setQueueItemLanguage manages per-f
   const cleared = setQueueItemLanguage(withLang, moved[0].id, 'default');
   assert.equal(cleared[0].languageOverride, undefined);
 });
+
+test('the ZIP keeps every result of a recording under a name of its own', async () => {
+  const voz = {...makeTranscriptResult('talk.mp3', 'hello'), engineUsed: 'voz' as const};
+  const whisper = makeTranscriptResult('talk.mp3', 'hallo');
+  const french = {...makeTranscriptResult('talk.mp3', 'bonjour'), translatedTo: 'fr'};
+  const names = (await buildBatchZipEntries([voz, whisper, french])).map((e) => e.name);
+  assert.equal(new Set(names).size, names.length);
+  for (const name of ['talk.mp3.srt', 'talk.mp3.whisper.srt', 'talk.mp3.fr.srt']) assert.ok(names.includes(name), name);
+});

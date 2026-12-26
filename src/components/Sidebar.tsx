@@ -1,6 +1,7 @@
 import {House, SlidersHorizontal} from 'lucide-react';
 import React from 'react';
 import type {BatchQueueItem, PipelineResult} from '../types';
+import {recordingOf} from '../utils/recordings';
 import {AppBrandIcon} from './AppBrandIcon';
 import {EarlierRow} from './HistoryScreen';
 import {itemName} from './QueueText';
@@ -10,7 +11,7 @@ import {Waveform, usePeaks} from './Waveform';
 interface SidebarProps {
   queue: BatchQueueItem[];
   history: PipelineResult[];
-  openResultId?: string;
+  openRecordingId?: string;
   isRunning: boolean;
   onHome: () => void;
   onPick: (files: File[]) => void;
@@ -25,7 +26,7 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   queue,
   history,
-  openResultId,
+  openRecordingId,
   isRunning,
   onHome,
   onPick,
@@ -62,7 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <ul>
             {queue.map((item) => {
-              const isOpen = item.result !== undefined && item.result.id === openResultId;
+              const isOpen = item.result !== undefined && recordingOf(item.result) === openRecordingId;
               const status = isOpen
                 ? 'Open now'
                 : item.status === 'done'
@@ -118,7 +119,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
           {history.slice(0, queue.length > 0 ? 3 : 5).map((item) => (
-            <EarlierRow key={item.id} item={item} current={item.id === openResultId} onOpen={onOpenEarlier} />
+            <EarlierRow key={item.id} item={item} current={recordingOf(item) === openRecordingId} onOpen={onOpenEarlier} />
           ))}
         </section>
       )}

@@ -35,6 +35,11 @@ export interface LanguageCandidate {
 
 export interface PipelineResult {
   id: string;
+  /** Shared by everything made from the same added file. */
+  recordingId?: string;
+  /** Set on translations: the language they are in, and the transcript they were made from. */
+  translatedTo?: string;
+  translationOf?: string;
   fileName: string;
   createdAt: number;
   mode: AppMode;

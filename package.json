@@ -11,6 +11,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@browsermt/bergamot-translator": "^0.4.9",
     "@desert-ant-labs/clear": "^7.0.1",
     "@desert-ant-labs/ear": "^7.0.1",
     "@desert-ant-labs/uhm": "^7.0.1",
@@ -22,6 +23,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "franc": "^6.2.0",
     "idb-keyval": "^6.3.0",
     "lucide-react": "^0.546.0",
     "mediabunny": "^1.66.8",

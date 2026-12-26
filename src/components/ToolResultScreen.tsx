@@ -26,7 +26,6 @@ interface ToolResultScreenProps {
   onUpdateSpeakerNames: (names: Record<number, string>) => void;
   onSaveAudio: () => void;
   onTranscribe: () => void;
-  onOtherTools: () => void;
   onSeek: (sec: number) => void;
   onBack: () => void;
   strip: React.ReactNode;
@@ -67,8 +66,8 @@ export const ToolResultScreen: React.FC<ToolResultScreenProps> = (props) => {
             <Title
               sub={
                 typeof result.measuredLUFS === 'number'
-                  ? `Loudness evened out. The original was at ${result.measuredLUFS.toFixed(1).replace('-', '−')} LUFS.`
-                  : 'Background noise is reduced and the loudness evened out.'
+                  ? `The original was at ${result.measuredLUFS.toFixed(1).replace('-', '−')} LUFS.`
+                  : undefined
               }
             >
               The sound is cleaned up
@@ -103,24 +102,14 @@ export const ToolResultScreen: React.FC<ToolResultScreenProps> = (props) => {
             </button>
           )}
           {props.canContinue && (
-            <>
-              <button
-                type="button"
-                disabled={props.isRunning}
-                onClick={props.onTranscribe}
-                className={`btn w-full lg:w-auto ${hasAudio ? 'btn-secondary' : 'btn-primary'}`}
-              >
-                {transcribeLabel}
-              </button>
-              <button
-                type="button"
-                disabled={props.isRunning}
-                onClick={props.onOtherTools}
-                className="btn-text lg:ml-3"
-              >
-                Do something else with it
-              </button>
-            </>
+            <button
+              type="button"
+              disabled={props.isRunning}
+              onClick={props.onTranscribe}
+              className={`btn w-full lg:w-auto ${hasAudio ? 'btn-secondary' : 'btn-primary'}`}
+            >
+              {transcribeLabel}
+            </button>
           )}
           {!hasAudio && !props.canContinue && (
             <p className="py-2 text-center text-[15px] text-sub">Add the recording again to carry on with it.</p>
@@ -151,14 +140,14 @@ const Fillers: React.FC<ToolResultScreenProps> = ({
   const savedSec = cuts.reduce((sum, f) => sum + (f.end - f.start), 0);
 
   if (result.fillers.length === 0) {
-    return <Title sub="Nothing was cut.">No ums or uhs found</Title>;
+    return <Title>No ums or uhs found</Title>;
   }
   return (
     <>
       <Title
         sub={
           canContinue
-            ? 'Tap a time to hear it. Untick a cut to keep the sound.'
+            ? 'Untick a cut to keep the sound.'
             : 'Add the recording again to hear or change the cuts.'
         }
       >
@@ -233,7 +222,7 @@ const Turns: React.FC<ToolResultScreenProps & {onRename: () => void}> = ({result
   if (speakers.length === 0) return <Title>No separate speakers found</Title>;
   return (
     <>
-      <Title sub={`${plural(result.turns.length, 'turn')}.${canContinue ? ' Tap one to hear it.' : ''}`}>
+      <Title sub={plural(result.turns.length, 'turn')}>
         {plural(speakers.length, 'person speaks', 'people speak')}
       </Title>
       <div className="border-b border-mute">
@@ -272,7 +261,7 @@ const Language: React.FC<{result: PipelineResult}> = ({result}) => {
             ? 'Try a longer or clearer part of the recording.'
             : result.languageReliable
               ? 'This looks certain.'
-              : 'This is a guess. Short or noisy recordings are harder.'
+              : 'This is a guess.'
         }
       >
         {result.language ? getLanguageDisplayName(result.language) : 'No language found'}

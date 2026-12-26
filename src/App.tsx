@@ -9,10 +9,12 @@ import {Player} from './components/Player';
 import {describeOutcome, itemName} from './components/QueueText';
 import {SettingsScreen, type SettingsSection} from './components/SettingsScreen';
 import {SetupScreen} from './components/SetupScreen';
+import {ResultTabs} from './components/ResultTabs';
 import {ModelSheet, ToolsSheet} from './components/sheets';
 import {Sidebar} from './components/Sidebar';
 import {ToolResultScreen} from './components/ToolResultScreen';
 import {TranscriptScreen} from './components/TranscriptScreen';
+import {TranslateSheet} from './components/TranslateSheet';
 import {GoHome} from './components/ui';
 import {VideoCaptionPreview} from './components/VideoCaptionPreview';
 import {BatchDoneScreen, WorkingScreen} from './components/WorkScreens';
@@ -25,7 +27,7 @@ import {
   clearHistory,
   getStorageUsageMB,
   loadHistory,
-  removeHistoryItem,
+  removeRecording,
   saveResultToHistory,
 } from './services/cache';
 import {detectDeviceProfile, isMobileDevice} from './services/device';
@@ -35,7 +37,9 @@ import {
   requestNotificationPermission,
   showDesktopNotification,
 } from './services/notifications';
+import {startKeepAlive} from './services/keepAlive';
 import {disposeWarmWorkers} from './services/pipeline';
+import {loadModelSizes, translateWords} from './services/translator';
 import type {
   AppMode,
   BatchQueueItem,
@@ -63,6 +67,7 @@ import {
   buildCombinedTranscript,
   chainQueueToNextStep,
   createQueueItem,
+  exportName,
   moveQueueItem,
   removeQueueItem,
   resetQueueToOriginals,
@@ -74,6 +79,7 @@ import {
 } from './utils/notifications';
 import {plural} from './utils/format';
 import {defaultEngineFor} from './utils/modelGuide';
+import {isMadeFrom, isTranscript, mainResults, recordingOf, resultTabs} from './utils/recordings';
 import {buildFileCacheKey, normalizeWhisperLanguage} from './utils/routing';
 import {
   type AppSettings,
@@ -90,6 +96,7 @@ import {
   redoHistory,
   undoHistory,
 } from './utils/transcriptEdit';
+import {guessLanguage, languageName, toTranslationLanguage} from './utils/translation';
 import {buildTranscribeSteps} from './utils/workflows';
 import {buildStoreZipBlob} from './utils/zipExport';
 
@@ -108,6 +115,14 @@ const fileKey = (file: File) => buildFileCacheKey(file.name, file.size, file.las
 function isVideoFile(file: File | null | undefined): boolean {
   if (!file) return false;
   return file.type.startsWith('video/') || VIDEO_EXT_RE.test(file.name);
+}
+
+interface TranslationJob {
+  recordingId: string;
+  to: string;
+  text: string;
+  percent: number;
+  error?: string;
 }
 
 export default function App() {
@@ -187,6 +202,15 @@ export default function App() {
   const [originalAudioUrl, setOriginalAudioUrl] = useState<string | null>(null);
   const [abTrack, setAbTrack] = useState<'original' | 'processed'>('processed');
   const [showVideo, setShowVideo] = useState(true);
+  /** Asking which languages, for this transcript. */
+  const [translateAsk, setTranslateAsk] = useState<{
+    transcript: PipelineResult;
+    from: string;
+    to: string;
+    sizes: Record<string, number>;
+  } | null>(null);
+  const [translation, setTranslation] = useState<TranslationJob | null>(null);
+  const isTranslating = translation !== null && translation.error === undefined;
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [audioDurationSec, setAudioDurationSec] = useState(0);
 
@@ -212,10 +236,13 @@ export default function App() {
   const afterLeavingRef = useRef<(() => void) | null>(null);
   const openWhenDoneRef = useRef<string | null>(null);
   const uhmEditRef = useRef(0);
-  const resultIdRef = useRef<string | undefined>(undefined);
-  // Every result opened so far, with the recording as it was then, so Back can show it again.
+  const resultRef = useRef<PipelineResult | null>(null);
+  const translateAbortRef = useRef<AbortController | null>(null);
+  /** Results that have been on screen, so the strip no longer announces them. */
+  const seenRef = useRef(new Set<string>());
+  // Every result made or opened so far, with the recording it was made from, so it can be shown and worked on again.
   const openedRef = useRef(new Map<string, {result: PipelineResult; source?: BatchQueueItem}>());
-  resultIdRef.current = result?.id;
+  resultRef.current = result;
 
   // Screens are browser history entries, so the phone's own Back button steps through them instead of closing the app.
   const showScreen = (next: Screen) => {
@@ -272,6 +299,7 @@ export default function App() {
     window.history.replaceState({screen: 'home', index: 0}, '');
     const onPopState = (e: PopStateEvent) => {
       setSheet(null);
+      setTranslateAsk(null);
       const state = e.state as {
         screen?: Screen;
         index?: number;
@@ -489,8 +517,15 @@ export default function App() {
     }
   }, [result?.id, result?.mode]);
 
+  /** A result was made anew, so its earlier edits can no longer be undone. */
+  const forgetEdits = (id: string) => {
+    setWordHistory((prev) => (prev.resultId === id ? {resultId: null, stack: createHistory([])} : prev));
+    setFillerHistory((prev) => (prev.resultId === id ? {resultId: null, stack: createHistory([])} : prev));
+  };
+
   const presentResult = (res: PipelineResult, source?: BatchQueueItem) => {
     openedRef.current.set(res.id, {result: res, source});
+    seenRef.current.add(res.id);
     setResult(res);
     // Cut times belong to the audio the ums were found in, which earlier steps may already have shortened.
     const original = res.mode === 'uhm' ? source?.file : (source?.originalFile ?? source?.file);
@@ -523,10 +558,24 @@ export default function App() {
     timestampGranularity,
     profile: runProfile,
     settings,
+    onStepDone: (item, res) => {
+      openedRef.current.set(res.id, {result: res, source: item});
+      seenRef.current.delete(res.id);
+      forgetEdits(res.id);
+    },
     onItemDone: (item) => {
       // A batch stays on its list; a single recording opens by itself, unless the person went elsewhere.
       if (screenRef.current !== 'work') return;
-      if (queue.length === 1 || openWhenDoneRef.current === item.id) openItem(item, true);
+      if (queue.length !== 1 && openWhenDoneRef.current !== item.id) return;
+      const {screens, index} = trailRef.current;
+      if (screens[index - 1] !== 'result') {
+        openItem(item, true);
+        return;
+      }
+      // Started from a result: back to that same page, which now has this result as well
+      presentResult(item.result!, item);
+      showScreen('result');
+      leave(1, () => openItem(item, true));
     },
     refreshStorageAndHistory,
     onJobComplete: handleJobComplete,
@@ -539,10 +588,11 @@ export default function App() {
 
   // Runs after the queue and options set together with the request have been applied.
   useEffect(() => {
-    if (!runRequest) return;
+    // A translation finishes first: both at once can be too much for a phone
+    if (!runRequest || isTranslating) return;
     setRunRequest(null);
     void handleRun(runRequest);
-  }, [runRequest]);
+  }, [runRequest, isTranslating]);
 
   const startRun = (request: RunRequest) => {
     if (notifyEnabled && getNotificationPermission() === 'default') {
@@ -612,7 +662,10 @@ export default function App() {
     if (incoming.length === 0 || isRunning) return;
     // Away from the current work, recordings that are all finished make room for the new ones.
     const startFresh = screen !== 'work' && (stripClosed || queue.every((it) => it.status === 'done'));
-    if (startFresh) uhmPcmCacheRef.current.clear();
+    if (startFresh) {
+      uhmPcmCacheRef.current.clear();
+      openedRef.current.clear();
+    }
     setStripClosed(false);
     setQueue((prev) => appendFilesToQueue(startFresh ? [] : prev, incoming));
     showWork();
@@ -651,16 +704,106 @@ export default function App() {
     // A later tool may have moved the recording on, so use it as it was when this result was opened
     const opened = openedRef.current.get(res.id)?.source;
     if (opened && queue.some((it) => it.id === opened.id)) return opened;
-    return queue.find((it) => res.id.startsWith(fileKey(it.file)));
+    const added = queue.find((it) => isMadeFrom(res, it.originalFile ?? it.file));
+    return added && resetQueueToOriginals([added])[0];
   };
 
-  const handleOpenHistory = (item: PipelineResult) => openInstead(item, findSourceItem(item));
+  const recordings = useMemo(() => mainResults(history), [history]);
 
-  const handleDeleteHistory = async (id: string) => {
-    await removeHistoryItem(id);
-    openedRef.current.delete(id);
-    if (result?.id === id) setResult(null);
+  /** With its audio and latest edits, if it was made since the app was opened. */
+  const latestOf = (res: PipelineResult) => openedRef.current.get(res.id)?.result ?? res;
+
+  const handleOpenHistory = (item: PipelineResult) => {
+    const res = latestOf(item);
+    openInstead(res, findSourceItem(res));
+  };
+
+  const handleDeleteHistory = async (item: PipelineResult) => {
+    const recordingId = recordingOf(item);
+    await removeRecording(recordingId);
+    for (const [id, opened] of openedRef.current) {
+      if (recordingOf(opened.result) === recordingId) openedRef.current.delete(id);
+    }
+    if (result && recordingOf(result) === recordingId) setResult(null);
     await refreshStorageAndHistory();
+  };
+
+  /** Everything made from the recording on screen. */
+  const siblings = new Map<string, PipelineResult>();
+  if (result) {
+    const made = [...history, ...[...openedRef.current.values()].map((opened) => opened.result), result];
+    for (const r of made) if (recordingOf(r) === recordingOf(result)) siblings.set(r.id, r);
+  }
+  const transcript =
+    result &&
+    (isTranscript(result)
+      ? result
+      : (siblings.get(result.translationOf ?? '') ?? [...siblings.values()].find(isTranscript)));
+
+  const handleOpenTab = (id: string) => {
+    const res = siblings.get(id);
+    if (res) openResult(latestOf(res), findSourceItem(res), true);
+  };
+
+  const handleAskTranslate = async () => {
+    setSheet(null);
+    if (!transcript) return;
+    const from =
+      toTranslationLanguage(transcript.language) ??
+      (await guessLanguage(transcript.words.map((w) => w.text).join(' '))) ??
+      'en';
+    const own = toTranslationLanguage(navigator.language.split('-')[0]);
+    const to = [settings.translateTo, own, 'en', 'fr'].find((code) => code && code !== from)!;
+    setTranslateAsk({transcript, from, to, sizes: await loadModelSizes()});
+  };
+
+  const handleTranslate = async (from: string, to: string) => {
+    const source = translateAsk?.transcript;
+    setTranslateAsk(null);
+    if (!source) return;
+    handleChangeSettings({translateTo: to});
+    const recordingId = recordingOf(source);
+    const item = findSourceItem(source);
+    const controller = new AbortController();
+    translateAbortRef.current = controller;
+    const stopKeepAlive = startKeepAlive({screen: settings.keepScreenOn, background: settings.runWithScreenOff});
+    try {
+      const words = await translateWords(
+        source.words,
+        from,
+        to,
+        (progress) => setTranslation({recordingId, to, ...progress}),
+        controller.signal,
+      );
+      const translated: PipelineResult = {
+        ...source,
+        id: `${source.id}::${to}`,
+        recordingId,
+        translatedTo: to,
+        translationOf: source.id,
+        createdAt: Date.now(),
+        language: to === 'zh-Hans' ? 'zh' : to === 'nb' ? 'no' : to,
+        words,
+      };
+      await saveResultToHistory(translated);
+      openedRef.current.set(translated.id, {result: translated, source: item});
+      forgetEdits(translated.id);
+      await refreshStorageAndHistory();
+      setTranslation(null);
+      const open = resultRef.current;
+      const isTyping = document.activeElement?.matches('input, textarea');
+      if (screenRef.current === 'result' && open && recordingOf(open) === recordingId && !isTyping) {
+        openResult(translated, item, true);
+      }
+    } catch (err) {
+      setTranslation(
+        controller.signal.aborted
+          ? null
+          : {recordingId, to, text: '', percent: 0, error: err instanceof Error ? err.message : String(err)},
+      );
+    } finally {
+      stopKeepAlive();
+    }
   };
 
   const handleClearHistory = async () => {
@@ -693,7 +836,7 @@ export default function App() {
   const exportResult = (format: TranscriptFormat) => {
     if (!result) return;
     downloadText(
-      `${result.fileName}.${format}`,
+      `${exportName(result)}.${format}`,
       exportTranscript(result, format, subtitleWrap),
       TRANSCRIPT_FORMAT_META.find((m) => m.id === format)?.mime,
     );
@@ -708,8 +851,19 @@ export default function App() {
     [queue],
   );
 
+  /** Everything made from the recordings in the queue. */
+  const batchResults = () =>
+    queue.flatMap((item) =>
+      [...openedRef.current.values()].filter((opened) => opened.source?.id === item.id).map((opened) => opened.result),
+    );
+
   const handleDownloadBatchZip = async () => {
-    const entries = await buildBatchZipEntries(doneResults);
+    const results = batchResults();
+    const transcribed = new Set(results.filter(isTranscript).map(recordingOf));
+    // The audio between two steps would make the file very large
+    const entries = await buildBatchZipEntries(
+      results.filter((r) => (r.mode !== 'clear' && r.mode !== 'uhm') || !transcribed.has(recordingOf(r))),
+    );
     if (entries.length === 0) return;
     downloadBlob(`speechdesk-batch-${lastSteps.at(-1)}.zip`, buildStoreZipBlob(entries));
   };
@@ -733,6 +887,7 @@ export default function App() {
     setResult((prev) => (prev?.id === updated.id ? updated : prev));
     const opened = openedRef.current.get(updated.id);
     if (opened) openedRef.current.set(updated.id, {...opened, result: updated});
+    setHistory((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
     setQueue((prev) =>
       prev.map((it) => (it.result?.id === updated.id ? {...it, result: updated} : it)),
     );
@@ -783,7 +938,7 @@ export default function App() {
     if (latest !== uhmEditRef.current) return;
     const cutPcm = cutFillersFromPCM(pcm, 16000, getActiveFillers(result.fillers, normalized));
     const nextWav = encodeWavBlob(cutPcm, 16000);
-    if (resultIdRef.current === result.id) updateAudioPreview(nextWav, source.file);
+    if (resultRef.current?.id === result.id) updateAudioPreview(nextWav, source.file);
     commitResult({...result, excludedFillerIndices: normalized, outputWavBlob: nextWav});
   };
 
@@ -1007,7 +1162,7 @@ export default function App() {
   const running = queue.find((it) => it.status === 'running');
   const doneCount = doneResults.length;
   // A single result that has been opened is under Earlier from then on
-  const seen = single?.result !== undefined && openedRef.current.get(single.result.id)?.result === single.result;
+  const seen = single?.result !== undefined && seenRef.current.has(single.result.id);
   const strip = shown !== 'working' &&
     shown !== 'setup' &&
     shown !== 'batchDone' &&
@@ -1058,10 +1213,44 @@ export default function App() {
       ? 'You can switch apps. Some phones pause the work when the screen is off.'
       : 'Keep this page open until it is done.';
 
+  const canContinue = sourceItem !== undefined;
+  const resultTop = result && (
+    <>
+      {strip}
+      <ResultTabs
+        tabs={resultTabs([...siblings.values()])}
+        openId={result.id}
+        onOpen={handleOpenTab}
+        onAdd={canContinue || transcript ? () => setSheet('tools') : undefined}
+        addDisabled={isRunning || isTranslating}
+      />
+      {translation?.recordingId === recordingOf(result) && (
+        <div
+          role="status"
+          className="shrink-0 flex min-h-[46px] items-center gap-3 border-b border-line bg-surface pl-5 pr-3 text-sm lg:pl-12"
+        >
+          <span className="min-w-0 flex-1 break-words py-1.5">
+            <strong className="font-semibold">{languageName(translation.to)}.</strong>{' '}
+            <span className={translation.error ? 'text-error' : 'text-sub'}>
+              {translation.error ?? `${translation.text}, ${translation.percent}%`}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => (isTranslating ? translateAbortRef.current?.abort() : setTranslation(null))}
+            className="btn-text px-2 text-[15px]"
+          >
+            {isTranslating ? 'Cancel' : 'Close'}
+          </button>
+        </div>
+      )}
+    </>
+  );
+
   const resultProps = result && {
     result,
-    canContinue: sourceItem !== undefined,
-    isRunning,
+    canContinue,
+    isRunning: isRunning || isTranslating,
     canUndo,
     canRedo,
     onUndo: handleUndo,
@@ -1070,17 +1259,16 @@ export default function App() {
     onChangePlayOriginal: (on: boolean) => switchTrack(on ? 'original' : 'processed'),
     onUpdateSpeakerNames: handleUpdateSpeakerNames,
     onSaveAudio: saveResultAudio,
-    onOtherTools: () => setSheet('tools'),
     onSeek: handleSeek,
     onBack: goBack,
-    strip,
+    strip: resultTop,
     player: dock,
   };
 
   const screens: Record<typeof shown, () => React.ReactNode> = {
     home: () => (
       <HomeScreen
-          history={history}
+          history={recordings}
           isRunning={isRunning}
           strip={strip}
           onPick={handleAddFiles}
@@ -1093,7 +1281,7 @@ export default function App() {
     ),
     history: () => (
       <HistoryScreen
-        items={history}
+        items={recordings}
         strip={strip}
         onBack={goBack}
         onOpen={handleOpenHistory}
@@ -1106,7 +1294,7 @@ export default function App() {
         section={settingsSection}
         onOpenSection={(section, replace) => navigate('settings', replace, {section})}
         profile={profile}
-        historyCount={history.length}
+        historyCount={recordings.length}
         onClearHistory={handleClearHistory}
         settings={settings}
         onChange={handleChangeSettings}
@@ -1154,13 +1342,13 @@ export default function App() {
         meanwhile={meanwhile}
         onBack={goBack}
         onOpen={handleOpenItemById}
-        onCancel={handleCancel}
+        onCancel={() => (runRequest ? setRunRequest(null) : handleCancel())}
       />
     ),
     batchDone: () => (
       <BatchDoneScreen
         queue={queue}
-        hasTranscripts={doneResults.some((r) => r.words.length > 0)}
+        hasTranscripts={batchResults().some(isTranscript)}
         onBack={goBack}
         onOpen={handleOpenItemById}
         onRetry={(ids) => startRun({ids, steps: lastSteps})}
@@ -1168,7 +1356,7 @@ export default function App() {
         onOtherTools={() => setSheet('tools')}
         onStartOver={() => handleStartOver()}
         onSaveZip={handleDownloadBatchZip}
-        onSaveText={() => downloadText('batch-transcripts.txt', buildCombinedTranscript(doneResults))}
+        onSaveText={() => downloadText('batch-transcripts.txt', buildCombinedTranscript(mainResults(batchResults())))}
         onClear={handleClearQueue}
       />
     ),
@@ -1180,6 +1368,9 @@ export default function App() {
           currentTimeSec={currentTimeSec}
           textSize={settings.textSize}
           onChangeTextSize={(textSize) => handleChangeSettings({textSize})}
+          followPlayback={settings.followPlayback}
+          onChangeFollowPlayback={(followPlayback) => handleChangeSettings({followPlayback})}
+          onTranslate={handleAskTranslate}
           exportFormat={settings.exportFormat}
           subtitleWrap={subtitleWrap}
           onChangeSubtitleWrap={setSubtitleWrap}
@@ -1219,8 +1410,6 @@ export default function App() {
       ),
   };
 
-  const toolsTarget = shown === 'result' || single ? 'this recording' : `all ${queue.length} recordings`;
-
   return (
     <div
       onDragEnter={(e) => {
@@ -1242,8 +1431,8 @@ export default function App() {
     >
       <Sidebar
         queue={queue}
-        history={history}
-        openResultId={shown === 'result' ? result?.id : undefined}
+        history={recordings}
+        openRecordingId={shown === 'result' && result ? recordingOf(result) : undefined}
         isRunning={isRunning}
         onHome={goHome}
         onPick={handleAddFiles}
@@ -1288,17 +1477,31 @@ export default function App() {
           onChangeFindLanguageFirst={(on) =>
             setExtras((prev) => (on ? [...prev, 'ear'] : prev.filter((step) => step !== 'ear')))
           }
-          profile={runProfile}
           onClose={() => setSheet(null)}
         />
       )}
       {sheet === 'install' && <InstallSheet isIOS={isIOS} onClose={() => setSheet(null)} />}
       {sheet === 'tools' && (
         <ToolsSheet
-          intro={`Does one thing with ${toolsTarget}. You get the result by itself.`}
+          title={shown === 'result' ? 'Add to this recording' : 'Do something else'}
+          hasRecording={shown !== 'result' || canContinue}
+          onTranslate={shown === 'result' && transcript && transcript.words.length > 0 ? handleAskTranslate : undefined}
           except={shown === 'result' && result ? result.mode : shown === 'batchDone' ? (lastSteps.at(-1) ?? 'transcribe') : 'transcribe'}
           onPick={handlePickTool}
           onClose={() => setSheet(null)}
+        />
+      )}
+
+      {translateAsk && (
+        <TranslateSheet
+          from={translateAsk.from}
+          to={translateAsk.to}
+          sizes={translateAsk.sizes}
+          existing={[...siblings.values()]
+            .filter((r) => r.translationOf === translateAsk.transcript.id)
+            .map((r) => r.translatedTo!)}
+          onTranslate={handleTranslate}
+          onClose={() => setTranslateAsk(null)}
         />
       )}
 

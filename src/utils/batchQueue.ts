@@ -49,19 +49,33 @@ export function buildCombinedTranscript(results: PipelineResult[]): string {
     .join('\n\n');
 }
 
+/** Without the ending: "talk.mp3", or "talk.mp3.fr" for its French translation. */
+export const exportName = (result: PipelineResult) =>
+  result.translatedTo ? `${result.fileName}.${result.translatedTo}` : result.fileName;
+
 export async function buildBatchZipEntries(
   results: PipelineResult[],
 ): Promise<ZipInputEntry[]> {
   const entries: ZipInputEntry[] = [];
 
+  const taken = new Set<string>();
+  /** Several results can come from the same file, such as transcripts by two models. */
+  const unique = (name: string, difference = '') => {
+    let free = taken.has(name) ? `${name}.${difference}` : name;
+    for (let n = 2, base = free; taken.has(free); n++) free = `${base}.${n}`;
+    taken.add(free);
+    return free;
+  };
+
   for (const r of results) {
     if (r.mode === 'transcribe') {
+      const name = unique(exportName(r), r.engineUsed);
       for (const fmt of ['txt', 'srt', 'vtt', 'json', 'csv', 'md', 'ass', 'lrc'] as const) {
-        entries.push({name: `${r.fileName}.${fmt}`, data: exportTranscript(r, fmt)});
+        entries.push({name: `${name}.${fmt}`, data: exportTranscript(r, fmt)});
       }
     } else if (r.outputWavBlob) {
       const buf = new Uint8Array(await r.outputWavBlob.arrayBuffer());
-      entries.push({name: `${r.fileName}.processed.wav`, data: buf});
+      entries.push({name: `${unique(`${r.fileName}.processed`, r.mode)}.wav`, data: buf});
     } else {
       entries.push({
         name: `${r.fileName}.${r.mode}.json`,

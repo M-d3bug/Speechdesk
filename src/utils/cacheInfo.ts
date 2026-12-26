@@ -9,6 +9,9 @@ export interface RawCacheItem {
 export function classifyCachedUrl(url: string): {id: string; label: string} {
   const lower = url.toLowerCase();
 
+  if (lower.includes('firefox-translations') || lower.includes('bergamot')) {
+    return {id: 'translation', label: 'Translation languages'};
+  }
   if (lower.includes('/voz') || lower.includes('voz-')) {
     return {id: 'ant-voz', label: 'Voz (Fast European ASR)'};
   }

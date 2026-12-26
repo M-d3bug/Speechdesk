@@ -31,7 +31,11 @@ test('parseSettings keeps valid values and replaces invalid ones', () => {
     minSpeakerShare: 0.1,
   });
   assert.equal(parseSettings('{"batterySaver":true,"workSpeed":"saver"}').workSpeed, 'saver');
-  assert.equal(parseSettings('{"batterySaver":false}').workSpeed, 'full');
+  assert.equal(parseSettings('{"batterySaver":false}').workSpeed, 'saver');
+  // Full speed was the old default, so only a choice made since battery saver became the default counts
+  assert.equal(parseSettings('{"workSpeed":"full"}').workSpeed, 'saver');
+  assert.equal(parseSettings('{"workSpeed":"full","followPlayback":true}').workSpeed, 'full');
+  assert.equal(parseSettings('{"workSpeed":"shared"}').workSpeed, 'shared');
 });
 
 test('settings survive a save and load round trip', () => {

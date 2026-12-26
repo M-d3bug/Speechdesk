@@ -12,20 +12,20 @@ import {SubtitleWrapFields} from './SubtitleWrapFields';
 import {ActionRow, DeleteButton, ScreenHeader, SelectRow, SwitchRow} from './ui';
 
 const SECTIONS = [
-  {id: 'transcripts', icon: FileText, title: 'Transcripts', hint: 'Model, language and timing'},
-  {id: 'export', icon: Download, title: 'Export', hint: 'File format and subtitle lines'},
-  {id: 'speed', icon: Gauge, title: 'Speed and battery', hint: 'How much of this device it uses'},
-  {id: 'cleanup', icon: AudioLines, title: 'Clean-up', hint: 'Loudness, ums and voices'},
-  {id: 'app', icon: SunMoon, title: 'App', hint: 'Appearance and notifications'},
-  {id: 'storage', icon: HardDrive, title: 'Storage', hint: 'Models and saved recordings'},
-] as const satisfies ReadonlyArray<{id: string; icon: LucideIcon; title: string; hint: string}>;
+  {id: 'transcripts', icon: FileText, title: 'Transcripts'},
+  {id: 'export', icon: Download, title: 'Export'},
+  {id: 'speed', icon: Gauge, title: 'Speed and battery'},
+  {id: 'cleanup', icon: AudioLines, title: 'Clean-up'},
+  {id: 'app', icon: SunMoon, title: 'App'},
+  {id: 'storage', icon: HardDrive, title: 'Storage'},
+] as const satisfies ReadonlyArray<{id: string; icon: LucideIcon; title: string}>;
 
 export type SettingsSection = (typeof SECTIONS)[number]['id'];
 
 const SPEED_HINTS: Record<WorkSpeed, string> = {
-  full: 'Fastest, but other apps can feel slow meanwhile',
-  shared: 'Uses less of the device at once, so it takes longer',
-  saver: 'Slowest. The device stays cooler.',
+  full: 'Other apps can feel slow meanwhile',
+  shared: 'A bit slower',
+  saver: 'Slowest, but keeps the device cool',
 };
 
 interface SettingsScreenProps {
@@ -65,20 +65,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = (props) => {
         <h1 className="hidden lg:block pb-6 text-[34px] font-semibold tracking-[-0.018em]">Settings</h1>
         <div className="lg:flex lg:gap-12">
           <nav aria-label="Settings" className={`rows lg:block lg:w-52 lg:shrink-0 ${props.section ? 'hidden' : ''}`}>
-            {SECTIONS.map(({id, icon: Icon, title, hint}) => (
+            {SECTIONS.map(({id, icon: Icon, title}) => (
               <button
                 key={id}
                 type="button"
                 aria-current={id === open ? 'true' : undefined}
                 // Side by side on a computer, one after the other on a phone
                 onClick={() => props.onOpenSection(id, window.matchMedia('(min-width: 1024px)').matches)}
-                className="row row-press min-h-[62px] lg:min-h-[46px] lg:border-b-0 lg:aria-[current]:font-semibold lg:aria-[current]:text-action"
+                className="row row-press min-h-[54px] lg:min-h-[46px] lg:border-b-0 lg:aria-[current]:font-semibold lg:aria-[current]:text-action"
               >
                 <Icon className="mx-1 h-[21px] w-[21px] shrink-0" strokeWidth={1.8} aria-hidden="true" />
-                <span className="min-w-0 flex-1">
-                  <span className="block max-lg:font-medium">{title}</span>
-                  <span className="block text-sm text-sub lg:hidden">{hint}</span>
-                </span>
+                <span className="min-w-0 flex-1 max-lg:font-medium">{title}</span>
                 <ChevronRight className="h-4 w-4 shrink-0 text-sub lg:hidden" aria-hidden="true" />
               </button>
             ))}
@@ -135,6 +132,11 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
             options={TIMING_OPTIONS}
             onChange={(timestampGranularity) => onChange({timestampGranularity})}
           />
+          <SwitchRow
+            label="Follow along while playing"
+            checked={settings.followPlayback}
+            onChange={(followPlayback) => onChange({followPlayback})}
+          />
         </>
       );
     case 'export':
@@ -142,7 +144,6 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
         <>
           <SelectRow
             label="Export as"
-            hint="Also what Ctrl or ⌘ and E saves"
             value={settings.exportFormat}
             options={FORMAT_OPTIONS}
             onChange={(exportFormat) => onChange({exportFormat})}
@@ -169,14 +170,13 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
           />
           {p.profile.gpuVendor === 'intel' && !isMobileDevice() && navigator.userAgent.includes('Windows') && (
             <p className="row block text-sm text-sub text-pretty">
-              Models run on the Intel graphics chip, which usually draws the screen too. If this computer also has an
-              NVIDIA or AMD chip, open Windows Settings, then System, Display, Graphics. Pick your browser there, choose
-              High performance, and restart the browser.
+              To use an NVIDIA or AMD chip instead of Intel, set this browser to High performance in the Windows graphics
+              settings.
             </p>
           )}
           <SwitchRow
             label="Keep the model ready"
-            hint="Starts sooner next time, but keeps using memory (about 1.2 GB for Voz)"
+            hint="Starts sooner, but keeps using memory"
             checked={settings.keepModelLoaded}
             onChange={(keepModelLoaded) => onChange({keepModelLoaded})}
           />
@@ -187,7 +187,7 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
           />
           <SwitchRow
             label="Continue when the screen is off"
-            hint="Phones only. It can pause your music, and some phones still stop the work."
+            hint="Phones only. Can pause your music."
             checked={settings.runWithScreenOff}
             onChange={(runWithScreenOff) => onChange({runWithScreenOff})}
           />
@@ -219,7 +219,6 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
           />
           <SelectRow
             label="Ignore voices under"
-            hint="Of all the talking"
             value={String(settings.minSpeakerShare)}
             options={[0, 0.05, 0.1, 0.15, 0.2, 0.25].map((v) => [String(v), `${Math.round(v * 100)}%`] as const)}
             onChange={(v) => onChange({minSpeakerShare: Number(v)})}
@@ -255,7 +254,7 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
             />
           )}
           <p className="row hidden lg:block text-sm text-sub">
-            Keyboard: Space plays and pauses, J and L skip 5 seconds, Ctrl or ⌘ and Z undoes.
+            Keyboard: Space plays and pauses, J and L skip 5 seconds. Ctrl or ⌘ with Z undoes, with E exports.
           </p>
         </>
       );
@@ -309,13 +308,13 @@ const Storage: React.FC<
         </div>
       ))}
       {entries?.length === 0 && (
-        <p className="row text-[15px] text-sub">No models on this device yet. Each one downloads the first time you use it.</p>
+        <p className="row text-[15px] text-sub">No models on this device yet.</p>
       )}
       {historyCount > 0 && (
         <div className="row flex-wrap">
           <span className="min-w-[180px] flex-1">
             <span className="block font-medium">Saved recordings</span>
-            <span className="block text-sm text-sub">{plural(historyCount, 'result')} under Earlier. Models stay.</span>
+            <span className="block text-sm text-sub">{plural(historyCount, 'recording')}</span>
           </span>
           <DeleteButton label="Delete" disabled={busy !== null || isRunning} onDelete={onClearHistory} />
         </div>

@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import {saveResultToHistory} from '../services/cache';
 import {startKeepAlive} from '../services/keepAlive';
 import {
   disposeWarmAntModelAsync,
@@ -16,6 +17,7 @@ import type {
   WhisperSize,
 } from '../types';
 import type {CompletionNotificationInput, StageTiming} from '../utils/notifications';
+import {fileUnderRecording} from '../utils/recordings';
 import type {AppSettings} from '../utils/settings';
 import {
   WORKFLOW_STEP_LABELS,
@@ -40,6 +42,8 @@ interface UseMediaRunnerArgs {
   timestampGranularity: TimestampGranularity;
   profile: DeviceProfile;
   settings: AppSettings;
+  /** After every step, with the recording as it was before that step. */
+  onStepDone: (item: BatchQueueItem, result: PipelineResult) => void;
   onItemDone: (item: BatchQueueItem) => void;
   refreshStorageAndHistory: () => Promise<void>;
   onJobComplete: (info: CompletionNotificationInput) => void;
@@ -57,6 +61,7 @@ export function useMediaRunner({
   timestampGranularity,
   profile,
   settings,
+  onStepDone,
   onItemDone,
   refreshStorageAndHistory,
   onJobComplete,
@@ -136,7 +141,7 @@ export function useMediaRunner({
           });
 
           try {
-            const res = await runAudioJob(item.file, {
+            const made = await runAudioJob(item.file, {
               mode: step,
               engine: stepEngine,
               whisperSize,
@@ -156,7 +161,6 @@ export function useMediaRunner({
                   : (pcm) => {
                       pcm16kMap.set(id, pcm);
                     },
-              saveToHistory: isLastStep,
               keepAntWarm:
                 (step !== 'transcribe' || stepEngine === 'voz') &&
                 (keepModelLoaded || fIdx < activeItems.length - 1),
@@ -169,17 +173,22 @@ export function useMediaRunner({
                 }),
             });
 
+            const res = fileUnderRecording(made, item);
+            const carried = processedWavs.get(id);
+            const result: PipelineResult =
+              !res.outputWavBlob && carried
+                ? {
+                    ...res,
+                    outputWavBlob: carried.blob,
+                    measuredLUFS: res.measuredLUFS ?? carried.measuredLUFS ?? null,
+                  }
+                : res;
+            await saveResultToHistory(result);
+            await refreshStorageAndHistory();
+            onStepDone(item, result);
+
             if (isLastStep) {
               pcm16kMap.delete(id);
-              const carried = processedWavs.get(id);
-              const result: PipelineResult =
-                !res.outputWavBlob && carried
-                  ? {
-                      ...res,
-                      outputWavBlob: carried.blob,
-                      measuredLUFS: res.measuredLUFS ?? carried.measuredLUFS ?? null,
-                    }
-                  : res;
               const done: BatchQueueItem = {
                 ...item,
                 status: 'done',
@@ -212,7 +221,6 @@ export function useMediaRunner({
                 progressPct: computeStepProgress(sIdx + 1, totalSteps),
               });
             }
-            await refreshStorageAndHistory();
           } catch (err) {
             if (isAbort(err)) throw err;
             failedIds.add(id);

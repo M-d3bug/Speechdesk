@@ -9,6 +9,7 @@ import type {
 } from '../types';
 import {TRANSCRIPT_FORMAT_META} from './audioMath';
 import {WHISPER_LANGUAGE_OPTIONS} from './routing';
+import {TRANSLATION_LANGUAGES} from './translation';
 
 /** How much of the device the models may use. */
 export type WorkSpeed = 'full' | 'shared' | 'saver';
@@ -30,6 +31,10 @@ export interface AppSettings {
   minSpeakerShare: number;
   /** Size of the transcript on screen, in pixels. */
   textSize: number;
+  /** The transcript scrolls along with the sound. */
+  followPlayback: boolean;
+  /** The language translated to last, or '' before the first time. */
+  translateTo: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -40,12 +45,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   keepModelLoaded: false,
   keepScreenOn: true,
   runWithScreenOff: true,
-  workSpeed: 'full',
+  workSpeed: 'saver',
   exportFormat: 'srt',
   lufsPreset: 'spotify',
   uhmBias: 'balanced',
   minSpeakerShare: 0.05,
   textSize: 16,
+  followPlayback: true,
+  translateTo: '',
 };
 
 const SETTINGS_KEY = 'speechdesk_settings_v1';
@@ -70,6 +77,7 @@ const ALLOWED: Partial<Record<keyof AppSettings, readonly unknown[]>> = {
   uhmBias: ['precision', 'balanced', 'recall'],
   minSpeakerShare: [0, 0.05, 0.1, 0.15, 0.2, 0.25],
   textSize: Array.from({length: TEXT_SIZE_MAX - TEXT_SIZE_MIN + 1}, (_, i) => TEXT_SIZE_MIN + i),
+  translateTo: ['', ...TRANSLATION_LANGUAGES.map(([code]) => code)],
 };
 
 /** Reads saved settings, replacing anything missing or no longer valid with its default. */
@@ -82,6 +90,8 @@ export function parseSettings(raw: string | null): AppSettings {
   }
   // The old battery saver switch did not hold back the graphics chip
   if (saved.batterySaver === true) saved.workSpeed ??= 'shared';
+  // Saved before battery saver became the default: full speed was only the old default then
+  if (saved.followPlayback === undefined && saved.workSpeed === 'full') delete saved.workSpeed;
   const entries = Object.entries(DEFAULT_SETTINGS).map(([key, fallback]) => {
     const value = saved[key];
     const allowed = ALLOWED[key as keyof AppSettings];

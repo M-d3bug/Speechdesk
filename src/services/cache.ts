@@ -1,6 +1,7 @@
-import {del, get, set} from 'idb-keyval';
+import {del, get, update} from 'idb-keyval';
 import type {CachedModelEntry, PipelineResult} from '../types';
 import {groupCachedItems, type RawCacheItem} from '../utils/cacheInfo';
+import {keepRecordings, recordingOf} from '../utils/recordings';
 import {resumableFetch} from '../utils/resumableFetch';
 
 const HISTORY_KEY = 'lms_history_v1';
@@ -63,24 +64,29 @@ export async function fetchWithModelCache(
   return saved.arrayBuffer();
 }
 
+export async function removeFromModelCache(url: string): Promise<void> {
+  await (await caches.open(MODEL_CACHE_NAME)).delete(url);
+}
+
 export async function loadHistory(): Promise<PipelineResult[]> {
   return (await get<PipelineResult[]>(HISTORY_KEY)) ?? [];
 }
 
 export async function saveResultToHistory(result: PipelineResult): Promise<void> {
   const {outputWavBlob: _omit, ...storable} = result;
-  const list = (await loadHistory()).filter((item) => item.id !== storable.id);
-  list.unshift(storable);
-  await set(HISTORY_KEY, list.slice(0, MAX_HISTORY));
+  await update<PipelineResult[]>(HISTORY_KEY, (list = []) =>
+    keepRecordings([storable, ...list.filter((item) => item.id !== storable.id)], MAX_HISTORY),
+  );
 }
 
 export async function clearHistory(): Promise<void> {
   await del(HISTORY_KEY);
 }
 
-export async function removeHistoryItem(id: string): Promise<void> {
-  const list = (await loadHistory()).filter((item) => item.id !== id);
-  await set(HISTORY_KEY, list);
+export async function removeRecording(recordingId: string): Promise<void> {
+  await update<PipelineResult[]>(HISTORY_KEY, (list = []) =>
+    list.filter((item) => recordingOf(item) !== recordingId),
+  );
 }
 
 export async function clearAllCaches(): Promise<void> {
