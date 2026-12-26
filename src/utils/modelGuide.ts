@@ -9,7 +9,7 @@ const ENGINE_NOTES: Record<Exclude<EngineChoice, 'whisper'>, ModelNote> = {
   voz: {
     bestFor: 'English and other European languages. The fastest choice, with word-level timing.',
     keepInMind:
-      'Does not detect the language. For Arabic, Turkish, Chinese and other languages outside its 25, use Whisper. About 400 MB to download, once.',
+      'Does not detect the language. For Arabic, Turkish, Chinese and other languages outside its 25, use Whisper. About 400 MB to download, once. Needs about 2.5 GB of free memory, which can freeze a phone.',
   },
   phonon: {
     bestFor: 'The same 25 European languages, on computers with WebGPU. A second opinion when Voz gets something wrong.',
@@ -60,7 +60,21 @@ export function getModelNote(mode: AppMode, engine: EngineChoice, whisperSize: W
   return engine === 'whisper' ? WHISPER_NOTES[whisperSize] : ENGINE_NOTES[engine];
 }
 
-/** Voz refuses to load on devices reporting 2 GB of RAM or less, so those start on Whisper. */
-export function defaultEngineFor(profile: Pick<DeviceProfile, 'ramGB'>): EngineChoice {
-  return profile.ramGB <= 2 ? 'whisper' : 'voz';
+type Device = Pick<DeviceProfile, 'ramGB' | 'isMobile'>;
+
+/** Voz needs about 2.5 GB while it works. That can freeze a phone, and it refuses to load with 2 GB or less. */
+export function defaultEngineFor(profile: Device): EngineChoice {
+  return profile.isMobile || profile.ramGB <= 2 ? 'whisper' : 'voz';
+}
+
+/** Too heavy for a phone: Phonon needs about 2 GB and is slow without WebGPU, and Turbo is larger still. */
+export const runsOnDevice = (model: EngineChoice | WhisperSize | 'auto', profile: Pick<Device, 'isMobile'>) =>
+  !profile.isMobile || (model !== 'phonon' && model !== 'turbo');
+
+export function engineFor(saved: EngineChoice | 'auto', profile: Device): EngineChoice {
+  return saved === 'auto' || !runsOnDevice(saved, profile) ? defaultEngineFor(profile) : saved;
+}
+
+export function whisperSizeFor(saved: WhisperSize, profile: Device): WhisperSize {
+  return runsOnDevice(saved, profile) ? saved : 'base';
 }

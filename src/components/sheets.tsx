@@ -9,7 +9,7 @@ import type {
   TranscriptFormat,
   WhisperSize,
 } from '../types';
-import {getModelNote} from '../utils/modelGuide';
+import {getModelNote, runsOnDevice} from '../utils/modelGuide';
 import {WHISPER_LANGUAGE_OPTIONS} from '../utils/routing';
 import {getUniqueSpeakers} from '../utils/transcriptEdit';
 import {languageLabel} from './SetupScreen';
@@ -52,7 +52,7 @@ export const ModelSheet: React.FC<{
 }> = (p) => (
   <Sheet title="Choose a model" onClose={p.onClose}>
     <div role="radiogroup" aria-label="Model">
-      {ENGINES.map(({id, label}) => {
+      {ENGINES.filter(({id}) => runsOnDevice(id, p.profile)).map(({id, label}) => {
         const note = getModelNote('transcribe', id, p.whisperSize);
         return (
           <React.Fragment key={id}>
@@ -61,12 +61,12 @@ export const ModelSheet: React.FC<{
               name="engine"
               label={label}
               hint={
-                p.engine === id ? (
+                p.engine === id || (id === 'voz' && p.profile.isMobile) ? (
                   <>
                     {note.bestFor} {note.keepInMind}
                   </>
                 ) : id === 'whisper' ? (
-                  'More than 99 languages, in four sizes.'
+                  'More than 99 languages, in several sizes.'
                 ) : (
                   note.bestFor
                 )
@@ -79,7 +79,7 @@ export const ModelSheet: React.FC<{
                 <SelectRow
                   label="Size"
                   value={p.whisperSize}
-                  options={WHISPER_SIZE_OPTIONS}
+                  options={WHISPER_SIZE_OPTIONS.filter(([size]) => runsOnDevice(size, p.profile))}
                   onChange={p.onChangeWhisperSize}
                 />
                 <SelectRow
@@ -105,8 +105,10 @@ export const ModelSheet: React.FC<{
     </div>
     <SelectRow label="Timing" value={p.timing} options={TIMING_OPTIONS} onChange={p.onChangeTiming} />
     <p className="py-3 text-sm text-sub">
-      This device {p.profile.hasWebGPU ? 'has WebGPU, which makes models faster' : 'has no WebGPU, so models run on the processor'}
-      {p.profile.threads > 1 ? `, and uses ${p.profile.threads} processor threads.` : '.'}
+      {p.profile.isMobile
+        ? 'On phones, models stay off the graphics chip to keep the phone responsive'
+        : `This device ${p.profile.hasWebGPU ? 'has WebGPU, which makes models faster' : 'has no WebGPU, so models run on the processor'}`}
+      {p.profile.threads > 1 ? `. It uses ${p.profile.threads} processor threads.` : '.'}
     </p>
     <button type="button" onClick={p.onClose} className="btn btn-primary w-full">
       Use {ENGINES.find((e) => e.id === p.engine)!.label}

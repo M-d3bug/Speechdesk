@@ -74,6 +74,7 @@ export interface DeviceProfile {
   ramGB: number;
   threads: number;
   crossOriginIsolated: boolean;
+  isMobile: boolean;
   /** The part of the time the graphics chip may be busy with us, from 0 to 1. */
   gpuShare: number;
   /** Maker of the graphics chip the browser gives us, like 'intel'. */

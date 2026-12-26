@@ -1,11 +1,11 @@
 import {AudioLines, ChevronRight, Download, FileText, Gauge, HardDrive, SunMoon, type LucideIcon} from 'lucide-react';
 import React, {useCallback, useEffect, useState} from 'react';
 import {deleteCachedModelEntry, listCachedModels} from '../services/cache';
-import {isMobileDevice} from '../services/device';
 import type {BrowserNotificationPermission} from '../services/notifications';
 import type {CachedModelEntry, DeviceProfile, SubtitleWrapOptions} from '../types';
 import {formatBytesCompact} from '../utils/cacheInfo';
 import {plural} from '../utils/format';
+import {runsOnDevice, whisperSizeFor} from '../utils/modelGuide';
 import type {AppSettings, WorkSpeed} from '../utils/settings';
 import {FORMAT_OPTIONS, LANGUAGE_OPTIONS, TIMING_OPTIONS, WHISPER_SIZE_OPTIONS} from './sheets';
 import {SubtitleWrapFields} from './SubtitleWrapFields';
@@ -98,27 +98,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = (props) => {
 };
 
 const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ...p}) => {
+  // Leaving room holds back the graphics chip, which phones never use
+  const workSpeed = p.profile.isMobile && settings.workSpeed === 'shared' ? 'full' : settings.workSpeed;
   switch (section) {
     case 'transcripts':
       return (
         <>
           <SelectRow
             label="Model"
-            value={settings.engine}
-            options={[
-              ['auto', 'Automatic'],
-              ['voz', 'Voz'],
-              ['whisper', 'Whisper'],
-              ['phonon', 'Phonon'],
-            ]}
+            value={runsOnDevice(settings.engine, p.profile) ? settings.engine : 'auto'}
+            options={(
+              [
+                ['auto', 'Automatic'],
+                ['voz', 'Voz'],
+                ['whisper', 'Whisper'],
+                ['phonon', 'Phonon'],
+              ] as const
+            ).filter(([id]) => runsOnDevice(id, p.profile))}
             onChange={(engine) => onChange({engine})}
           />
-          {settings.engine !== 'voz' && settings.engine !== 'phonon' && (
+          {(settings.engine === 'auto' || settings.engine === 'whisper' || !runsOnDevice(settings.engine, p.profile)) && (
             <>
               <SelectRow
                 label="Whisper size"
-                value={settings.whisperSize}
-                options={WHISPER_SIZE_OPTIONS}
+                value={whisperSizeFor(settings.whisperSize, p.profile)}
+                options={WHISPER_SIZE_OPTIONS.filter(([size]) => runsOnDevice(size, p.profile))}
                 onChange={(whisperSize) => onChange({whisperSize})}
               />
               <SelectRow
@@ -158,16 +162,18 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
         <>
           <SelectRow
             label="Speed"
-            hint={SPEED_HINTS[settings.workSpeed]}
-            value={settings.workSpeed}
-            options={[
-              ['full', 'Full speed'],
-              ['shared', 'Leave room for other apps'],
-              ['saver', 'Battery saver'],
-            ]}
-            onChange={(workSpeed) => onChange({workSpeed})}
+            hint={SPEED_HINTS[workSpeed]}
+            value={workSpeed}
+            options={(
+              [
+                ['full', 'Full speed'],
+                ['shared', 'Leave room for other apps'],
+                ['saver', 'Battery saver'],
+              ] as const
+            ).filter(([id]) => !(p.profile.isMobile && id === 'shared'))}
+            onChange={(speed) => onChange({workSpeed: speed})}
           />
-          {p.profile.gpuVendor === 'intel' && !isMobileDevice() && navigator.userAgent.includes('Windows') && (
+          {p.profile.gpuVendor === 'intel' && !p.profile.isMobile && navigator.userAgent.includes('Windows') && (
             <p className="row block text-sm text-sub text-pretty">
               Models run on the Intel graphics chip, which usually draws the screen too. If this computer also has an
               NVIDIA or AMD chip, open Windows Settings, then System, Display, Graphics. Pick your browser there, choose
