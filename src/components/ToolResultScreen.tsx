@@ -17,9 +17,6 @@ interface ToolResultScreenProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  /** Undefined when there is only one version of the audio. */
-  playOriginal?: boolean;
-  onChangePlayOriginal: (on: boolean) => void;
   onToggleFiller: (index: number) => void;
   onSetAllFillers: (action: 'cut' | 'restore') => void;
   onHearOriginal: (sec: number) => void;
@@ -28,6 +25,8 @@ interface ToolResultScreenProps {
   onTranscribe: () => void;
   onSeek: (sec: number) => void;
   onBack: () => void;
+  /** Both versions of the sound, to compare them. */
+  listen: React.ReactNode;
   strip: React.ReactNode;
   player: React.ReactNode;
 }
@@ -42,7 +41,8 @@ const Title: React.FC<{children: React.ReactNode; sub?: React.ReactNode}> = ({ch
 export const ToolResultScreen: React.FC<ToolResultScreenProps> = (props) => {
   const {result} = props;
   const [renaming, setRenaming] = useState(false);
-  const hasAudio = Boolean(result.outputWavBlob);
+  // The other tools leave the sound as it was
+  const canSave = Boolean(result.outputWavBlob) && (result.mode === 'clear' || result.mode === 'uhm');
   const language = result.mode === 'ear' && result.language ? getLanguageDisplayName(result.language) : null;
 
   const transcribeLabel =
@@ -75,28 +75,12 @@ export const ToolResultScreen: React.FC<ToolResultScreenProps> = (props) => {
           )}
           {result.mode === 'who' && <Turns {...props} onRename={() => setRenaming(true)} />}
           {result.mode === 'ear' && <Language result={result} />}
-          {props.playOriginal !== undefined && (
-            <fieldset className="flex flex-wrap gap-x-7 pt-2">
-              <legend className="sr-only">Which version to play</legend>
-              {[false, true].map((original) => (
-                <label key={String(original)} className="flex min-h-[44px] cursor-pointer items-center gap-2.5">
-                  <input
-                    type="radio"
-                    name="version"
-                    checked={props.playOriginal === original}
-                    onChange={() => props.onChangePlayOriginal(original)}
-                    className="radio"
-                  />
-                  {original ? 'Play the original' : 'Play the new version'}
-                </label>
-              ))}
-            </fieldset>
-          )}
+          {result.mode === 'clear' && props.listen}
         </div>
       </main>
       <Footer raised>
         <div className="flex w-full flex-col items-center gap-2 lg:flex-row lg:gap-3 lg:px-7">
-          {hasAudio && (
+          {canSave && (
             <button type="button" onClick={props.onSaveAudio} className="btn btn-primary w-full lg:w-auto">
               Save audio
             </button>
@@ -106,12 +90,12 @@ export const ToolResultScreen: React.FC<ToolResultScreenProps> = (props) => {
               type="button"
               disabled={props.isRunning}
               onClick={props.onTranscribe}
-              className={`btn w-full lg:w-auto ${hasAudio ? 'btn-secondary' : 'btn-primary'}`}
+              className={`btn w-full lg:w-auto ${canSave ? 'btn-secondary' : 'btn-primary'}`}
             >
               {transcribeLabel}
             </button>
           )}
-          {!hasAudio && !props.canContinue && (
+          {!canSave && !props.canContinue && (
             <p className="py-2 text-center text-[15px] text-sub">Add the recording again to carry on with it.</p>
           )}
         </div>

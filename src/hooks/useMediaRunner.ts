@@ -173,7 +173,7 @@ export function useMediaRunner({
                 }),
             });
 
-            const res = fileUnderRecording(made, item);
+            const res: PipelineResult = {...fileUnderRecording(made, item), cuts: item.carriedCuts};
             const carried = processedWavs.get(id);
             const result: PipelineResult =
               !res.outputWavBlob && carried
@@ -215,6 +215,7 @@ export function useMediaRunner({
                 originalFile: next.originalFile,
                 chainSteps: next.chainSteps,
                 carriedSpeakerTurns: next.carriedSpeakerTurns,
+                carriedCuts: next.carriedCuts,
                 status: 'queued',
                 statusText: 'Queued',
                 runningStep: undefined,

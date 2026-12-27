@@ -5,7 +5,7 @@ import {HistoryScreen} from './components/HistoryScreen';
 import {HomeScreen} from './components/HomeScreen';
 import {InstallSheet} from './components/InstallSheet';
 import {OfflineIndicator} from './components/OfflineIndicator';
-import {Player} from './components/Player';
+import {ListenRows, Player} from './components/Player';
 import {describeOutcome, itemName} from './components/QueueText';
 import {SettingsScreen, type SettingsSection} from './components/SettingsScreen';
 import {SetupScreen} from './components/SetupScreen';
@@ -79,6 +79,8 @@ import {
 } from './utils/notifications';
 import {plural} from './utils/format';
 import {defaultEngineFor} from './utils/modelGuide';
+import {toCleanTime, toOriginalTime} from './utils/cutTime';
+import {setPlaybackTime} from './utils/playbackClock';
 import {isMadeFrom, isTranscript, mainResults, recordingOf, resultTabs} from './utils/recordings';
 import {buildFileCacheKey, normalizeWhisperLanguage} from './utils/routing';
 import {
@@ -91,7 +93,6 @@ import {resolveShortcutAction} from './utils/shortcuts';
 import {
   type HistoryStack,
   createHistory,
-  formatSpeakerLabel,
   pushHistory,
   redoHistory,
   undoHistory,
@@ -211,7 +212,6 @@ export default function App() {
   } | null>(null);
   const [translation, setTranslation] = useState<TranslationJob | null>(null);
   const isTranslating = translation !== null && translation.error === undefined;
-  const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [audioDurationSec, setAudioDurationSec] = useState(0);
 
   // Per-result undo/redo stacks (words for transcribe, excluded filler indices for uhm)
@@ -470,7 +470,7 @@ export default function App() {
         setAudioUrl(null);
         setOriginalAudioUrl(null);
         setAbTrack('processed');
-        setCurrentTimeSec(0);
+        setPlaybackTime(0);
         setAudioDurationSec(0);
         return;
       }
@@ -486,7 +486,7 @@ export default function App() {
         setOriginalAudioUrl(null);
         setAbTrack('processed');
       }
-      setCurrentTimeSec(0);
+      setPlaybackTime(0);
       setAudioDurationSec(0);
     },
     [],
@@ -621,10 +621,9 @@ export default function App() {
     });
   };
 
-  const switchTrack = (nextTrack: 'original' | 'processed', restore?: {time: number; play: boolean}) => {
-    const el = mediaRef.current;
-    if (!el || !originalAudioUrl) return;
-    pendingAbRestoreRef.current = restore ?? {time: el.currentTime, play: !el.paused};
+  const switchTrack = (nextTrack: 'original' | 'processed', restore: {time: number; play: boolean}) => {
+    if (!mediaRef.current || !originalAudioUrl) return;
+    pendingAbRestoreRef.current = restore;
     setAbTrack(nextTrack);
   };
 
@@ -642,10 +641,9 @@ export default function App() {
       } catch {
         // Ignore seek errors before metadata finishes
       }
-      if (restore.play) {
-        el.play().catch(() => {});
-      }
     };
+    // At once, not when the sound has loaded: phones only allow it as the direct result of a tap
+    if (restore.play) el.play().catch(() => {});
     if (el.readyState >= 1) {
       apply();
     } else {
@@ -869,7 +867,7 @@ export default function App() {
   };
 
   const handleSeek = (sec: number) => {
-    setCurrentTimeSec(sec);
+    setPlaybackTime(sec);
     if (!mediaRef.current) return;
     mediaRef.current.currentTime = sec;
     mediaRef.current.play().catch(() => {});
@@ -1033,7 +1031,7 @@ export default function App() {
         const delta = action === 'seekBack' ? -5 : 5;
         const max = Number.isFinite(el.duration) ? el.duration : Infinity;
         el.currentTime = Math.max(0, Math.min(max, el.currentTime + delta));
-        setCurrentTimeSec(el.currentTime);
+        setPlaybackTime(el.currentTime);
       } else if (action === 'undo') {
         if (!canUndo) return;
         e.preventDefault();
@@ -1124,14 +1122,31 @@ export default function App() {
     () => (videoShown && result ? groupWordsIntoLines(result.words) : []),
     [videoShown, result?.words],
   );
-  const caption = captionLines.find(
-    (l) => currentTimeSec >= l.start && currentTimeSec < Math.max(l.start + 0.15, l.end + 0.2),
-  );
+
+  // With cuts, the original runs longer than the version the times of this result belong to
+  const cuts =
+    result?.mode === 'uhm' ? getActiveFillers(result.fillers, result.excludedFillerIndices) : result?.cuts;
+  const toTextTime = (sec: number) => (playsOriginal ? toCleanTime(sec, cuts) : sec);
+  const handleSeekInText = (sec: number) => handleSeek(playsOriginal ? toOriginalTime(sec, cuts) : sec);
+
+  const handleSwitchSound = (original: boolean, play = !mediaRef.current?.paused) => {
+    const time = mediaRef.current?.currentTime ?? 0;
+    switchTrack(original ? 'original' : 'processed', {
+      time: original ? toOriginalTime(time, cuts) : toCleanTime(time, cuts),
+      play,
+    });
+  };
+  const handleListen = (original: boolean) => {
+    const el = mediaRef.current;
+    if (original !== playsOriginal) handleSwitchSound(original, true);
+    else if (el?.paused) el.play().catch(() => {});
+    else el?.pause();
+  };
 
   const mediaEvents = {
     onLoadedMetadata: setAudioDurationSec,
-    onTimeUpdate: setCurrentTimeSec,
-    onSeeked: setCurrentTimeSec,
+    onTimeUpdate: setPlaybackTime,
+    onSeeked: setPlaybackTime,
   };
 
   const player = (height: number) => (
@@ -1140,7 +1155,6 @@ export default function App() {
       key={videoShown ? 'video' : 'audio'}
       source={activeSource}
       mediaRef={mediaRef}
-      currentTimeSec={currentTimeSec}
       durationSec={audioDurationSec}
       height={height}
       cuts={
@@ -1149,6 +1163,8 @@ export default function App() {
           : undefined
       }
       onSeek={handleSeek}
+      playsOriginal={originalAudioUrl ? playsOriginal : undefined}
+      onSwitchSound={() => handleSwitchSound(!playsOriginal)}
     />
   );
 
@@ -1255,11 +1271,9 @@ export default function App() {
     canRedo,
     onUndo: handleUndo,
     onRedo: handleRedo,
-    playOriginal: originalAudioUrl ? playsOriginal : undefined,
-    onChangePlayOriginal: (on: boolean) => switchTrack(on ? 'original' : 'processed'),
     onUpdateSpeakerNames: handleUpdateSpeakerNames,
     onSaveAudio: saveResultAudio,
-    onSeek: handleSeek,
+    onSeek: handleSeekInText,
     onBack: goBack,
     strip: resultTop,
     player: dock,
@@ -1365,7 +1379,9 @@ export default function App() {
         <TranscriptScreen
           {...resultProps}
           key={resultProps.result.id}
-          currentTimeSec={currentTimeSec}
+          toTextTime={toTextTime}
+          playOriginal={originalAudioUrl ? playsOriginal : undefined}
+          onChangePlayOriginal={handleSwitchSound}
           textSize={settings.textSize}
           onChangeTextSize={(textSize) => handleChangeSettings({textSize})}
           followPlayback={settings.followPlayback}
@@ -1385,12 +1401,9 @@ export default function App() {
               <VideoCaptionPreview
                 src={activeAudioSrc}
                 mediaRef={mediaRef}
-                activeCaption={caption?.text ?? null}
-                speakerLabel={
-                  caption?.speaker !== undefined
-                    ? formatSpeakerLabel(caption.speaker, resultProps.result.speakerNames)
-                    : null
-                }
+                lines={captionLines}
+                speakerNames={resultProps.result.speakerNames}
+                toTextTime={toTextTime}
                 {...mediaEvents}
               />
             )
@@ -1405,6 +1418,16 @@ export default function App() {
             onSetAllFillers={handleSetAllFillers}
             onHearOriginal={handleHearOriginal}
             onTranscribe={() => handleContinueIn('transcribe')}
+            listen={
+              originalAudioUrl && (
+                <ListenRows
+                  source={activeSource}
+                  mediaRef={mediaRef}
+                  playsOriginal={playsOriginal}
+                  onListen={handleListen}
+                />
+              )
+            }
           />
         )
       ),
@@ -1453,8 +1476,8 @@ export default function App() {
               const {duration} = e.currentTarget;
               if (Number.isFinite(duration) && duration > 0) setAudioDurationSec(duration);
             }}
-            onTimeUpdate={(e) => setCurrentTimeSec(e.currentTarget.currentTime)}
-            onSeeked={(e) => setCurrentTimeSec(e.currentTarget.currentTime)}
+            onTimeUpdate={(e) => setPlaybackTime(e.currentTarget.currentTime)}
+            onSeeked={(e) => setPlaybackTime(e.currentTarget.currentTime)}
             className="hidden"
           />
         )}

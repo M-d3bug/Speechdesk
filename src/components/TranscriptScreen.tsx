@@ -1,4 +1,22 @@
-import {ChevronDown, ChevronUp, Ellipsis, Redo2, Search, Undo2, X} from 'lucide-react';
+import {
+  ALargeSmall,
+  AudioLines,
+  ChevronDown,
+  ChevronUp,
+  Ellipsis,
+  Languages,
+  Pencil,
+  Redo2,
+  Replace,
+  RotateCcw,
+  ScrollText,
+  Search,
+  Timer,
+  Undo2,
+  Users,
+  Video,
+  X,
+} from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {PipelineResult, SubtitleWrapOptions, TranscriptFormat, WordSpan} from '../types';
 import {
@@ -8,6 +26,7 @@ import {
   groupWordsIntoLines,
 } from '../utils/audioMath';
 import {displayName, formatClock, formatLength, plural} from '../utils/format';
+import {usePlayback} from '../utils/playbackClock';
 import {computeFollowScrollTop, findActivePlaybackIndex} from '../utils/playbackSync';
 import {ENGINE_NAMES} from '../utils/recordings';
 import {getLanguageDisplayName} from '../utils/routing';
@@ -146,18 +165,36 @@ const TimeButton: React.FC<{sec: number; onSeek: (sec: number) => void}> = ({sec
   </button>
 );
 
+const Words: React.FC<{words: WordSpan[]; spokenIdx: number}> = ({words, spokenIdx}) =>
+  words.map((w, wi) => (
+    <React.Fragment key={`${w.start}-${wi}`}>
+      <span
+        data-start={w.start}
+        className={wi === spokenIdx ? 'underline decoration-2 underline-offset-4' : undefined}
+      >
+        {w.text}
+      </span>
+      {wi < words.length - 1 ? ' ' : null}
+    </React.Fragment>
+  ));
+
+/** The phrase being played. Only this one follows the time, so the rest of the page can rest. */
+const SpokenWords: React.FC<{words: WordSpan[]; toTextTime: (sec: number) => number}> = ({words, toTextTime}) => (
+  <Words words={words} spokenIdx={usePlayback((sec) => findActivePlaybackIndex(words, toTextTime(sec), 0.05))} />
+);
+
 /** One subtitle-length phrase. It flows on inside its paragraph, or gets its own field while editing. */
 const Phrase = React.memo<{
   line: TranscriptLine;
   index: number;
-  /** Playback time for the active phrase, -1 for every other one so they do not re-render during playback. */
-  activeTimeSec: number;
+  isActive: boolean;
+  toTextTime: (sec: number) => number;
   isCurrentMatch: boolean;
   searchQuery: string;
   isEditing: boolean;
   registerRef: RegisterRow;
   onCommit: (line: TranscriptLine, nextText: string) => void;
-}>(({line, index, activeTimeSec, isCurrentMatch, searchQuery, isEditing, registerRef, onCommit}) => {
+}>(({line, index, isActive, toTextTime, isCurrentMatch, searchQuery, isEditing, registerRef, onCommit}) => {
   if (isEditing) {
     return (
       <div ref={(el) => registerRef(index, el)}>
@@ -169,32 +206,85 @@ const Phrase = React.memo<{
     <>
       <span
         ref={(el) => registerRef(index, el)}
-        className={activeTimeSec >= 0 || isCurrentMatch ? MARK : undefined}
+        className={isActive || isCurrentMatch ? MARK : undefined}
       >
-        {searchQuery.trim()
-          ? highlightMatches(line.text, searchQuery)
-          : line.words.map((w, wi) => {
-              const spoken = activeTimeSec >= w.start && activeTimeSec < Math.max(w.start + 0.05, w.end);
-              return (
-                <React.Fragment key={`${w.start}-${wi}`}>
-                  <span
-                    data-start={w.start}
-                    className={spoken ? 'underline decoration-2 underline-offset-4' : undefined}
-                  >
-                    {w.text}
-                  </span>
-                  {wi < line.words.length - 1 ? ' ' : null}
-                </React.Fragment>
-              );
-            })}
+        {searchQuery.trim() ? (
+          highlightMatches(line.text, searchQuery)
+        ) : isActive ? (
+          <SpokenWords words={line.words} toTextTime={toTextTime} />
+        ) : (
+          <Words words={line.words} spokenIdx={-1} />
+        )}
       </span>{' '}
     </>
   );
 });
 
+const ParagraphBlock = React.memo<{
+  paragraph: Paragraph;
+  lines: TranscriptLine[];
+  hasSpeakers: boolean;
+  speakerNames?: Record<number, string>;
+  /** Index of the phrase being played or found, or -1 when it is in another paragraph. */
+  activeLineIdx: number;
+  matchLineIdx: number;
+  toTextTime: (sec: number) => number;
+  searchQuery: string;
+  isEditing: boolean;
+  registerRef: RegisterRow;
+  onCommit: (line: TranscriptLine, nextText: string) => void;
+  onSeek: (sec: number) => void;
+}>(({paragraph: {from, to}, lines, onSeek, ...p}) => {
+  const first = lines[from];
+  const startsTurn = first.speaker !== undefined && (from === 0 || lines[from - 1].speaker !== first.speaker);
+  return (
+    <div
+      // Long transcripts: paragraphs off screen are not laid out until they come near
+      className="-mx-2 px-2 pb-4 [contain-intrinsic-size:auto_140px] [content-visibility:auto]"
+    >
+      {startsTurn && (
+        <div className="mb-0.5 flex items-baseline gap-2.5">
+          <strong className="text-sm font-semibold">
+            {highlightMatches(formatSpeakerLabel(first.speaker!, p.speakerNames), p.searchQuery)}
+          </strong>
+          <TimeButton sec={first.start} onSeek={onSeek} />
+        </div>
+      )}
+      <div className="flex items-baseline gap-3">
+        {!p.hasSpeakers && <TimeButton sec={first.start} onSeek={onSeek} />}
+        <div
+          dir="auto"
+          onClick={(e) => {
+            const start = (e.target as HTMLElement).dataset.start;
+            // A click that ends a text selection is for copying, not for playing
+            if (start !== undefined && window.getSelection()?.isCollapsed !== false) onSeek(Number(start));
+          }}
+          className="min-w-0 flex-1 break-words leading-[1.58]"
+        >
+          {lines.slice(from, to).map((line, i) => (
+            <Phrase
+              key={`${line.start}-${i}`}
+              line={line}
+              index={from + i}
+              isActive={from + i === p.activeLineIdx}
+              toTextTime={p.toTextTime}
+              isCurrentMatch={from + i === p.matchLineIdx}
+              searchQuery={p.searchQuery}
+              isEditing={p.isEditing}
+              registerRef={p.registerRef}
+              onCommit={p.onCommit}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+});
+
 interface TranscriptScreenProps {
   result: PipelineResult;
-  currentTimeSec: number;
+  /** From the time of the sound being played to the time in this text. */
+  toTextTime: (sec: number) => number;
   /** The recording is still at hand, so it can be worked on again. */
   canContinue: boolean;
   /** Other work is going on, so starting more has to wait. */
@@ -230,7 +320,7 @@ interface TranscriptScreenProps {
 }
 
 export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
-  const {result, currentTimeSec, canUndo, canRedo, onUndo, onRedo, onUpdateWords, onSeek} = props;
+  const {result, canUndo, canRedo, onUndo, onRedo, onUpdateWords, onSeek} = props;
   const [view, setView] = useState<'phrases' | 'words'>('phrases');
   const [sheet, setSheet] = useState<'more' | 'export' | 'speakers' | null>(null);
   const [isEditing, setIsEditing] = useState(false);
@@ -256,13 +346,11 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
     [lines, searchQuery, result.speakerNames],
   );
   const currentMatchLine = matches.length > 0 ? matches[matchCursor % matches.length] : -1;
-  const activeLineIdx = useMemo(
-    () => findActivePlaybackIndex(lines, currentTimeSec, 0.1),
-    [lines, currentTimeSec],
-  );
-  const activeWordIdx = useMemo(
-    () => findActivePlaybackIndex(result.words, currentTimeSec, 0.05),
-    [result.words, currentTimeSec],
+  const toTextTime = useStableCallback(props.toTextTime);
+  const activeIdx = usePlayback((sec) =>
+    view === 'words'
+      ? findActivePlaybackIndex(result.words, toTextTime(sec), 0.05)
+      : findActivePlaybackIndex(lines, toTextTime(sec), 0.1),
   );
 
   const scrollToRow = (idx: number, anchorRatio: number, force: boolean) => {
@@ -286,8 +374,6 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
     );
     if (nextTop !== null) container.scrollTo({top: nextTop, behavior});
   };
-
-  const activeIdx = view === 'words' ? activeWordIdx : activeLineIdx;
 
   useEffect(() => {
     if (!followPlayback || isEditing || searchQuery.trim() || activeIdx < 0) return;
@@ -399,8 +485,11 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
           aria-expanded={searchOpen}
           onClick={() => (searchOpen ? closeSearch() : (setView('phrases'), setSearchOpen(true)))}
         />
-        {exportButton('hidden lg:inline-flex')}
-        {copyButton('hidden lg:inline-flex')}
+        {hasWords && (
+          <IconButton icon={Languages} label="Translate" disabled={props.isRunning} onClick={props.onTranslate} />
+        )}
+        {exportButton('hidden lg:inline-flex short:inline-flex')}
+        {copyButton('hidden lg:inline-flex short:inline-flex')}
         <IconButton icon={Ellipsis} label="More" onClick={() => setSheet('more')} />
       </header>
 
@@ -503,66 +592,37 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                 key={`${w.start}-${idx}`}
                 word={w}
                 index={idx}
-                isActive={idx === activeWordIdx}
+                isActive={idx === activeIdx}
                 registerRef={registerRow}
                 onSeek={seekToRow}
               />
             ))
           ) : (
-            paragraphs.map(({from, to}) => {
-              const first = lines[from];
-              const startsTurn =
-                first.speaker !== undefined && (from === 0 || lines[from - 1].speaker !== first.speaker);
+            paragraphs.map((paragraph) => {
+              const within = (idx: number) => (idx >= paragraph.from && idx < paragraph.to ? idx : -1);
               return (
-                <div
-                  key={from}
-                  // Long transcripts: paragraphs off screen are not laid out until they come near
-                  className="-mx-2 px-2 pb-4 [contain-intrinsic-size:auto_140px] [content-visibility:auto]"
-                >
-                  {startsTurn && (
-                    <div className="mb-0.5 flex items-baseline gap-2.5">
-                      <strong className="text-sm font-semibold">
-                        {highlightMatches(formatSpeakerLabel(first.speaker!, result.speakerNames), searchQuery)}
-                      </strong>
-                      <TimeButton sec={first.start} onSeek={seekToRow} />
-                    </div>
-                  )}
-                  <div className="flex items-baseline gap-3">
-                    {speakers.length === 0 && <TimeButton sec={first.start} onSeek={seekToRow} />}
-                    <div
-                      dir="auto"
-                      onClick={(e) => {
-                        const start = (e.target as HTMLElement).dataset.start;
-                        // A click that ends a text selection is for copying, not for playing
-                        if (start !== undefined && window.getSelection()?.isCollapsed !== false) {
-                          seekToRow(Number(start));
-                        }
-                      }}
-                      className="min-w-0 flex-1 break-words leading-[1.58]"
-                    >
-                      {lines.slice(from, to).map((line, i) => (
-                        <Phrase
-                          key={`${line.start}-${i}`}
-                          line={line}
-                          index={from + i}
-                          activeTimeSec={from + i === activeLineIdx ? currentTimeSec : -1}
-                          isCurrentMatch={from + i === currentMatchLine}
-                          searchQuery={searchQuery}
-                          isEditing={isEditing}
-                          registerRef={registerRow}
-                          onCommit={commitLine}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                <ParagraphBlock
+                  key={paragraph.from}
+                  paragraph={paragraph}
+                  lines={lines}
+                  hasSpeakers={speakers.length > 0}
+                  speakerNames={result.speakerNames}
+                  activeLineIdx={within(activeIdx)}
+                  matchLineIdx={within(currentMatchLine)}
+                  toTextTime={toTextTime}
+                  searchQuery={searchQuery}
+                  isEditing={isEditing}
+                  registerRef={registerRow}
+                  onCommit={commitLine}
+                  onSeek={seekToRow}
+                />
               );
             })
           )}
         </div>
       </main>
 
-      <div className="shrink-0 flex gap-3 border-t border-line bg-surface px-5 py-3 lg:hidden">
+      <div className="shrink-0 flex gap-3 border-t border-line bg-surface px-5 py-3 lg:hidden short:hidden">
         {copyButton('flex-1')}
         {exportButton('flex-1')}
       </div>
@@ -574,6 +634,7 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
             {hasWords && (
               <>
                 <label className="row">
+                  <ALargeSmall className="h-5 w-5 shrink-0 text-sub" strokeWidth={1.7} aria-hidden="true" />
                   <span className="flex-1 font-medium">Text size</span>
                   <span aria-hidden="true" className="text-sm text-sub">
                     A
@@ -592,6 +653,7 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                   </span>
                 </label>
                 <ActionRow
+                  icon={Languages}
                   label="Translate"
                   disabled={props.isRunning}
                   onClick={() => {
@@ -600,6 +662,7 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                   }}
                 />
                 <ActionRow
+                  icon={Pencil}
                   label="Edit text"
                   onClick={() => {
                     setView('phrases');
@@ -609,6 +672,7 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                   }}
                 />
                 <ActionRow
+                  icon={Replace}
                   label="Find and replace"
                   onClick={() => {
                     setView('phrases');
@@ -619,9 +683,10 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                   }}
                 />
                 {speakers.length > 0 && (
-                  <ActionRow label="Rename speakers" onClick={() => setSheet('speakers')} />
+                  <ActionRow icon={Users} label="Rename speakers" onClick={() => setSheet('speakers')} />
                 )}
                 <SwitchRow
+                  icon={Timer}
                   label="Show every word’s timing"
                   checked={view === 'words'}
                   onChange={(on) => {
@@ -630,21 +695,27 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                     setView(on ? 'words' : 'phrases');
                   }}
                 />
-                <SwitchRow label="Follow along while playing" checked={followPlayback} onChange={props.onChangeFollowPlayback} />
+                <SwitchRow
+                  icon={ScrollText}
+                  label="Follow along while playing"
+                  checked={followPlayback}
+                  onChange={props.onChangeFollowPlayback}
+                />
               </>
             )}
             {props.showVideo !== undefined && (
-              <SwitchRow label="Show the video" checked={props.showVideo} onChange={props.onChangeShowVideo} />
+              <SwitchRow icon={Video} label="Show the video" checked={props.showVideo} onChange={props.onChangeShowVideo} />
             )}
             {props.playOriginal !== undefined && (
               <SwitchRow
+                icon={AudioLines}
                 label="Play the original sound"
                 checked={props.playOriginal}
                 onChange={props.onChangePlayOriginal}
               />
             )}
             {props.canContinue && !result.translatedTo && (
-              <ActionRow label="Transcribe again" disabled={props.isRunning} onClick={props.onTranscribeAgain} />
+              <ActionRow icon={RotateCcw} label="Transcribe again" disabled={props.isRunning} onClick={props.onTranscribeAgain} />
             )}
           </div>
           <p className="pt-3 text-sm text-sub">{facts.filter(Boolean).join(', ')}.</p>

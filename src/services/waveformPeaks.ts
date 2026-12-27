@@ -1,5 +1,5 @@
 /** Above this size, read one short snippet per bar instead of decoding the whole file into memory. */
-const SAMPLED_PEAKS_MIN_BYTES = 4 * 1024 * 1024;
+const SAMPLED_PEAKS_MIN_BYTES = 1024 * 1024;
 
 async function computeSampledPeaks(
   blob: Blob,

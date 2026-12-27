@@ -1,10 +1,15 @@
 import React from 'react';
+import type {TranscriptLine} from '../utils/audioMath';
+import {usePlayback} from '../utils/playbackClock';
+import {formatSpeakerLabel} from '../utils/transcriptEdit';
 
 interface VideoCaptionPreviewProps {
   src: string;
   mediaRef: React.RefObject<HTMLMediaElement | null>;
-  activeCaption: string | null;
-  speakerLabel?: string | null;
+  lines: TranscriptLine[];
+  speakerNames?: Record<number, string>;
+  /** From the time of the video to the time in the transcript. */
+  toTextTime: (sec: number) => number;
   onLoadedMetadata: (durationSec: number) => void;
   onTimeUpdate: (currentTimeSec: number) => void;
   onSeeked: (currentTimeSec: number) => void;
@@ -13,12 +18,21 @@ interface VideoCaptionPreviewProps {
 export const VideoCaptionPreview: React.FC<VideoCaptionPreviewProps> = ({
   src,
   mediaRef,
-  activeCaption,
-  speakerLabel,
+  lines,
+  speakerNames,
+  toTextTime,
   onLoadedMetadata,
   onTimeUpdate,
   onSeeked,
 }) => {
+  const caption =
+    lines[
+      usePlayback((sec) => {
+        const time = toTextTime(sec);
+        return lines.findIndex((l) => time >= l.start && time < Math.max(l.start + 0.15, l.end + 0.2));
+      })
+    ];
+
   const togglePlay = () => {
     const el = mediaRef.current;
     if (!el) return;
@@ -45,17 +59,17 @@ export const VideoCaptionPreview: React.FC<VideoCaptionPreviewProps> = ({
         onSeeked={(e) => onSeeked(e.currentTarget.currentTime)}
         className="w-full h-full object-contain cursor-pointer"
       />
-      {activeCaption && (
+      {caption && (
         <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
           <p
             dir="auto"
             aria-live="off"
             className="max-w-[92%] px-3 py-1.5 rounded bg-black/85 text-white text-[15px] lg:text-[17px] font-medium leading-snug text-center"
           >
-            {speakerLabel && (
-              <span className="font-semibold mr-1.5">{speakerLabel}:</span>
+            {caption.speaker !== undefined && (
+              <span className="font-semibold mr-1.5">{formatSpeakerLabel(caption.speaker, speakerNames)}:</span>
             )}
-            {activeCaption}
+            {caption.text}
           </p>
         </div>
       )}

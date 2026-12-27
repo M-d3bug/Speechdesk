@@ -1,5 +1,5 @@
 import type {AppMode, BatchQueueItem, PipelineResult} from '../types';
-import {deriveChainedFileName} from './batchQueue';
+import {cutsAfter, deriveChainedFileName} from './batchQueue';
 import {normalizeWhisperLanguage} from './routing';
 
 export const WORKFLOW_STEP_LABELS: Record<AppMode, string> = {
@@ -46,6 +46,7 @@ export function applyStepHandoff(
     originalFile,
     chainSteps: nextSteps,
     carriedSpeakerTurns: nextSpeakerTurns,
+    carriedCuts: cutsAfter(item, res),
     result: res,
   };
 }

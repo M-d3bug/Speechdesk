@@ -48,6 +48,9 @@ export const SectionTitle: React.FC<{children: React.ReactNode; ruled?: boolean}
   </h2>
 );
 
+const RowIcon: React.FC<{icon?: LucideIcon}> = ({icon: Icon}) =>
+  Icon ? <Icon className="h-5 w-5 shrink-0 text-sub" strokeWidth={1.7} aria-hidden="true" /> : null;
+
 const RowText: React.FC<{label: React.ReactNode; hint?: React.ReactNode}> = ({label, hint}) => (
   <span className="flex-1 min-w-0">
     <span className="block font-medium break-words">{label}</span>
@@ -56,13 +59,15 @@ const RowText: React.FC<{label: React.ReactNode; hint?: React.ReactNode}> = ({la
 );
 
 export const ActionRow: React.FC<{
+  icon?: LucideIcon;
   label: React.ReactNode;
   hint?: React.ReactNode;
   value?: React.ReactNode;
   disabled?: boolean;
   onClick: () => void;
-}> = ({label, hint, value, disabled, onClick}) => (
+}> = ({icon, label, hint, value, disabled, onClick}) => (
   <button type="button" onClick={onClick} disabled={disabled} className="row row-press disabled:opacity-45">
+    <RowIcon icon={icon} />
     <RowText label={label} hint={hint} />
     {value !== undefined && (
       <span className="flex items-center gap-0.5 text-[15px] text-sub whitespace-nowrap">
@@ -74,12 +79,13 @@ export const ActionRow: React.FC<{
 );
 
 export const SwitchRow: React.FC<{
+  icon?: LucideIcon;
   label: string;
   hint?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
-}> = ({label, hint, checked, disabled, onChange}) => (
+}> = ({icon, label, hint, checked, disabled, onChange}) => (
   <button
     type="button"
     role="switch"
@@ -88,6 +94,7 @@ export const SwitchRow: React.FC<{
     onClick={() => onChange(!checked)}
     className="row row-press disabled:opacity-45"
   >
+    <RowIcon icon={icon} />
     <RowText label={label} hint={hint} />
     <span aria-hidden="true" className={`text-[15px] ${checked ? 'text-action font-semibold' : 'text-sub'}`}>
       {checked ? 'On' : 'Off'}

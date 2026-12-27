@@ -57,6 +57,8 @@ export interface PipelineResult {
   outputWavBlob?: Blob;
   speakerNames?: Record<number, string>;
   excludedFillerIndices?: number[];
+  /** What had been cut out of the recording before this was made, in the times of the original. */
+  cuts?: Array<{start: number; end: number}>;
   processingMs?: number;
 }
 
@@ -99,6 +101,7 @@ export interface BatchQueueItem {
   chainSteps?: AppMode[];
   carriedSpeakerTurns?: SpeakerTurn[];
   carriedSpeakerNames?: Record<number, string>;
+  carriedCuts?: Array<{start: number; end: number}>;
   languageOverride?: string;
   status: BatchItemStatus;
   statusText?: string;

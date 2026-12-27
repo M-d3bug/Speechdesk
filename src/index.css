@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
+/* Phones held sideways */
+@custom-variant short (@media (max-height: 480px) and (min-width: 560px));
 
 @theme inline {
   --font-sans: "Schibsted Grotesk", system-ui, -apple-system, sans-serif;

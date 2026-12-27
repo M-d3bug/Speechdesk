@@ -1,5 +1,6 @@
 import type {AppMode, BatchQueueItem, PipelineResult} from '../types';
-import {exportTranscript} from './audioMath';
+import {exportTranscript, getActiveFillers} from './audioMath';
+import {addCuts} from './cutTime';
 import {fileIdentityKey, type ZipInputEntry} from './zipExport';
 
 let seqCounter = 0;
@@ -108,6 +109,12 @@ export function deriveChainedFileName(fileName: string, step: AppMode): string {
   return `${cleanStem}.wav`;
 }
 
+/** Everything cut out of the recording so far, once this result is used as the next input. */
+export function cutsAfter(item: BatchQueueItem, res: PipelineResult) {
+  if (res.mode !== 'uhm' || !res.outputWavBlob) return item.carriedCuts;
+  return addCuts(item.carriedCuts, getActiveFillers(res.fillers, res.excludedFillerIndices));
+}
+
 export function chainQueueToNextStep(
   queue: BatchQueueItem[],
   sourceMode: AppMode,
@@ -155,6 +162,7 @@ export function chainQueueToNextStep(
       chainSteps: nextSteps,
       carriedSpeakerTurns: nextSpeakerTurns,
       carriedSpeakerNames: nextSpeakerNames,
+      carriedCuts: cutsAfter(item, res),
       status: 'queued',
       statusText: 'Queued',
       progressPct: null,
