@@ -13,6 +13,7 @@ import {ResultTabs} from './components/ResultTabs';
 import {ModelSheet, ToolsSheet} from './components/sheets';
 import {Sidebar} from './components/Sidebar';
 import {ToolResultScreen} from './components/ToolResultScreen';
+import {SummaryScreen, SummarySheet} from './components/Summary';
 import {TranscriptScreen} from './components/TranscriptScreen';
 import {TranslateSheet} from './components/TranslateSheet';
 import {GoHome} from './components/ui';
@@ -39,6 +40,7 @@ import {
 } from './services/notifications';
 import {startKeepAlive} from './services/keepAlive';
 import {disposeWarmWorkers} from './services/pipeline';
+import {forgetSummarySetup, summarize} from './services/summarizer';
 import {loadModelSizes, translateWords} from './services/translator';
 import type {
   AppMode,
@@ -89,7 +91,9 @@ import {
   loadSettings,
   saveSettings,
 } from './utils/settings';
+import {takeSharedFiles, type ShareOutcome} from './utils/sharedFiles';
 import {resolveShortcutAction} from './utils/shortcuts';
+import {type SummarySetup, summaryToText} from './utils/summary';
 import {
   type HistoryStack,
   createHistory,
@@ -118,13 +122,16 @@ function isVideoFile(file: File | null | undefined): boolean {
   return file.type.startsWith('video/') || VIDEO_EXT_RE.test(file.name);
 }
 
-interface TranslationJob {
+interface TextJob {
   recordingId: string;
-  to: string;
+  /** What is being made, such as "French". */
+  label: string;
   text: string;
-  percent: number;
   error?: string;
 }
+
+/** Read before the address is cleaned up. */
+const sharedOutcome = new URLSearchParams(location.search).get('shared') as ShareOutcome | null;
 
 export default function App() {
   const [profile, setProfile] = useState<DeviceProfile>({
@@ -185,6 +192,7 @@ export default function App() {
   const [isDragging, setIsDragging] = useState(false);
   /** The strip was closed. The recordings stay until new ones are added. */
   const [stripClosed, setStripClosed] = useState(false);
+  const [shareFailed, setShareFailed] = useState(false);
 
   // Options for the next transcripts. They start from the saved settings.
   const [engine, setEngine] = useState<EngineChoice>('voz');
@@ -210,8 +218,11 @@ export default function App() {
     to: string;
     sizes: Record<string, number>;
   } | null>(null);
-  const [translation, setTranslation] = useState<TranslationJob | null>(null);
-  const isTranslating = translation !== null && translation.error === undefined;
+  /** The transcript to summarize, while asking how. */
+  const [summarizeAsk, setSummarizeAsk] = useState<PipelineResult | null>(null);
+  /** A translation or summary being made, or why it failed. */
+  const [textJob, setTextJob] = useState<TextJob | null>(null);
+  const isTextJob = textJob !== null && textJob.error === undefined;
   const [audioDurationSec, setAudioDurationSec] = useState(0);
 
   // Per-result undo/redo stacks (words for transcribe, excluded filler indices for uhm)
@@ -237,7 +248,7 @@ export default function App() {
   const openWhenDoneRef = useRef<string | null>(null);
   const uhmEditRef = useRef(0);
   const resultRef = useRef<PipelineResult | null>(null);
-  const translateAbortRef = useRef<AbortController | null>(null);
+  const textJobAbortRef = useRef<AbortController | null>(null);
   /** Results that have been on screen, so the strip no longer announces them. */
   const seenRef = useRef(new Set<string>());
   // Every result made or opened so far, with the recording it was made from, so it can be shown and worked on again.
@@ -296,10 +307,11 @@ export default function App() {
   restoreResultRef.current = restoreResult;
 
   useEffect(() => {
-    window.history.replaceState({screen: 'home', index: 0}, '');
+    window.history.replaceState({screen: 'home', index: 0}, '', location.pathname);
     const onPopState = (e: PopStateEvent) => {
       setSheet(null);
       setTranslateAsk(null);
+      setSummarizeAsk(null);
       const state = e.state as {
         screen?: Screen;
         index?: number;
@@ -589,10 +601,10 @@ export default function App() {
   // Runs after the queue and options set together with the request have been applied.
   useEffect(() => {
     // A translation finishes first: both at once can be too much for a phone
-    if (!runRequest || isTranslating) return;
+    if (!runRequest || isTextJob) return;
     setRunRequest(null);
     void handleRun(runRequest);
-  }, [runRequest, isTranslating]);
+  }, [runRequest, isTextJob]);
 
   const startRun = (request: RunRequest) => {
     if (notifyEnabled && getNotificationPermission() === 'default') {
@@ -669,6 +681,18 @@ export default function App() {
     showWork();
   };
 
+  // Opened from Android's share menu
+  useEffect(() => {
+    if (!sharedOutcome) return;
+    const giveUp = () => setShareFailed(true);
+    if (sharedOutcome !== 'files') giveUp();
+    else
+      takeSharedFiles().then((files) => {
+        // None when the page is only loaded again
+        if (files.length > 0) handleAddFiles(files);
+      }, giveUp);
+  }, []);
+
   const handleReplaceSingleFile = (nextFiles: File[]) => {
     uhmPcmCacheRef.current.clear();
     setQueue(nextFiles.map((f) => createQueueItem(f)));
@@ -736,11 +760,17 @@ export default function App() {
     result &&
     (isTranscript(result)
       ? result
-      : (siblings.get(result.translationOf ?? '') ?? [...siblings.values()].find(isTranscript)));
+      : (siblings.get(result.translationOf ?? result.summaryOf ?? '') ?? [...siblings.values()].find(isTranscript)));
 
   const handleOpenTab = (id: string) => {
     const res = siblings.get(id);
     if (res) openResult(latestOf(res), findSourceItem(res), true);
+  };
+
+  const handleAskSummary = () => {
+    setSheet(null);
+    // With its latest edits
+    if (transcript) setSummarizeAsk(latestOf(transcript));
   };
 
   const handleAskTranslate = async () => {
@@ -755,53 +785,88 @@ export default function App() {
     setTranslateAsk({transcript, from, to, sizes: await loadModelSizes()});
   };
 
-  const handleTranslate = async (from: string, to: string) => {
-    const source = translateAsk?.transcript;
-    setTranslateAsk(null);
-    if (!source) return;
-    handleChangeSettings({translateTo: to});
+  /** Makes something new from the text of a transcript, and opens it when the person is still there. */
+  const runTextJob = async (
+    source: PipelineResult,
+    label: string,
+    make: (report: (text: string) => void, signal: AbortSignal) => Promise<PipelineResult>,
+  ) => {
     const recordingId = recordingOf(source);
     const item = findSourceItem(source);
     const controller = new AbortController();
-    translateAbortRef.current = controller;
+    textJobAbortRef.current = controller;
     const stopKeepAlive = startKeepAlive({screen: settings.keepScreenOn, background: settings.runWithScreenOff});
     try {
-      const words = await translateWords(
-        source.words,
-        from,
-        to,
-        (progress) => setTranslation({recordingId, to, ...progress}),
-        controller.signal,
-      );
-      const translated: PipelineResult = {
-        ...source,
-        id: `${source.id}::${to}`,
-        recordingId,
-        translatedTo: to,
-        translationOf: source.id,
-        createdAt: Date.now(),
-        language: to === 'zh-Hans' ? 'zh' : to === 'nb' ? 'no' : to,
-        words,
-      };
-      await saveResultToHistory(translated);
-      openedRef.current.set(translated.id, {result: translated, source: item});
-      forgetEdits(translated.id);
+      const made = await make((text) => setTextJob({recordingId, label, text}), controller.signal);
+      await saveResultToHistory(made);
+      openedRef.current.set(made.id, {result: made, source: item});
+      forgetEdits(made.id);
       await refreshStorageAndHistory();
-      setTranslation(null);
+      setTextJob(null);
       const open = resultRef.current;
       const isTyping = document.activeElement?.matches('input, textarea');
       if (screenRef.current === 'result' && open && recordingOf(open) === recordingId && !isTyping) {
-        openResult(translated, item, true);
+        openResult(made, item, true);
       }
     } catch (err) {
-      setTranslation(
+      setTextJob(
         controller.signal.aborted
           ? null
-          : {recordingId, to, text: '', percent: 0, error: err instanceof Error ? err.message : String(err)},
+          : {recordingId, label, text: '', error: err instanceof Error ? err.message : String(err)},
       );
     } finally {
       stopKeepAlive();
     }
+  };
+
+  const handleTranslate = (from: string, to: string) => {
+    const source = translateAsk?.transcript;
+    setTranslateAsk(null);
+    if (!source) return;
+    handleChangeSettings({translateTo: to});
+    void runTextJob(source, languageName(to), async (report, signal) => ({
+      ...source,
+      id: `${source.id}::${to}`,
+      recordingId: recordingOf(source),
+      translatedTo: to,
+      translationOf: source.id,
+      language: to === 'zh-Hans' ? 'zh' : to === 'nb' ? 'no' : to,
+      words: await translateWords(
+        source.words,
+        from,
+        to,
+        ({text, percent}) => report(`${text}, ${percent}%`),
+        signal,
+      ),
+      createdAt: Date.now(),
+    }));
+  };
+
+  const handleSummarize = (setup: SummarySetup) => {
+    const source = summarizeAsk;
+    setSummarizeAsk(null);
+    if (!source) return;
+    void runTextJob(source, 'Summary', async (report, signal) => ({
+      id: `${source.id}::summary`,
+      recordingId: recordingOf(source),
+      fileName: source.fileName,
+      mode: 'transcribe',
+      durationSec: source.durationSec,
+      words: [],
+      turns: [],
+      fillers: [],
+      outputWavBlob: source.outputWavBlob,
+      cuts: source.cuts,
+      summaryOf: source.id,
+      summary: await summarize(
+        exportTranscript(source, 'txt'),
+        setup,
+        setup.language && languageName(setup.language),
+        report,
+        signal,
+      ),
+      createdAt: Date.now(),
+    }));
   };
 
   const handleClearHistory = async () => {
@@ -815,6 +880,7 @@ export default function App() {
     uhmPcmCacheRef.current.clear();
     disposeWarmWorkers();
     await clearAllCaches();
+    forgetSummarySetup();
     openedRef.current.clear();
     setResult(null);
   };
@@ -1043,6 +1109,7 @@ export default function App() {
       } else if (action === 'export') {
         if (!result) return;
         e.preventDefault();
+        if (result.summary) return;
         if (result.words.length > 0) exportResult(settings.exportFormat);
         else saveResultAudio();
       }
@@ -1114,6 +1181,7 @@ export default function App() {
   const hasVideo =
     shown === 'result' &&
     result?.mode === 'transcribe' &&
+    !result.summary &&
     activeSource instanceof File &&
     isVideoFile(activeSource);
   const videoShown = hasVideo && showVideo;
@@ -1238,25 +1306,25 @@ export default function App() {
         openId={result.id}
         onOpen={handleOpenTab}
         onAdd={canContinue || transcript ? () => setSheet('tools') : undefined}
-        addDisabled={isRunning || isTranslating}
+        addDisabled={isRunning || isTextJob}
       />
-      {translation?.recordingId === recordingOf(result) && (
+      {textJob?.recordingId === recordingOf(result) && (
         <div
           role="status"
           className="shrink-0 flex min-h-[46px] items-center gap-3 border-b border-line bg-surface pl-5 pr-3 text-sm lg:pl-12"
         >
           <span className="min-w-0 flex-1 break-words py-1.5">
-            <strong className="font-semibold">{languageName(translation.to)}.</strong>{' '}
-            <span className={translation.error ? 'text-error' : 'text-sub'}>
-              {translation.error ?? `${translation.text}, ${translation.percent}%`}
+            <strong className="font-semibold">{textJob.label}.</strong>{' '}
+            <span className={textJob.error ? 'text-error' : 'text-sub'}>
+              {textJob.error ?? textJob.text}
             </span>
           </span>
           <button
             type="button"
-            onClick={() => (isTranslating ? translateAbortRef.current?.abort() : setTranslation(null))}
+            onClick={() => (isTextJob ? textJobAbortRef.current?.abort() : setTextJob(null))}
             className="btn-text px-2 text-[15px]"
           >
-            {isTranslating ? 'Cancel' : 'Close'}
+            {isTextJob ? 'Cancel' : 'Close'}
           </button>
         </div>
       )}
@@ -1266,7 +1334,7 @@ export default function App() {
   const resultProps = result && {
     result,
     canContinue,
-    isRunning: isRunning || isTranslating,
+    isRunning: isRunning || isTextJob,
     canUndo,
     canRedo,
     onUndo: handleUndo,
@@ -1375,7 +1443,18 @@ export default function App() {
       />
     ),
     result: () =>
-      resultProps?.result.mode === 'transcribe' ? (
+      resultProps?.result.summary ? (
+        <SummaryScreen
+          key={resultProps.result.id}
+          result={resultProps.result}
+          textSize={settings.textSize}
+          isRunning={resultProps.isRunning}
+          onAgain={handleAskSummary}
+          onSave={() => downloadText(`${exportName(resultProps.result)}.txt`, summaryToText(resultProps.result.summary!))}
+          onBack={goBack}
+          strip={resultTop}
+        />
+      ) : resultProps?.result.mode === 'transcribe' ? (
         <TranscriptScreen
           {...resultProps}
           key={resultProps.result.id}
@@ -1387,6 +1466,7 @@ export default function App() {
           followPlayback={settings.followPlayback}
           onChangeFollowPlayback={(followPlayback) => handleChangeSettings({followPlayback})}
           onTranslate={handleAskTranslate}
+          onSummarize={handleAskSummary}
           exportFormat={settings.exportFormat}
           subtitleWrap={subtitleWrap}
           onChangeSubtitleWrap={setSubtitleWrap}
@@ -1467,6 +1547,18 @@ export default function App() {
       />
       <div className="flex min-w-0 flex-1 flex-col">
         <OfflineIndicator />
+        {shareFailed && (
+          <div role="alert" className="shrink-0 flex items-center gap-3 border-b border-line bg-surface py-1 pl-5 pr-3 text-sm">
+            <span className="min-w-0 flex-1 text-pretty">
+              {sharedOutcome === 'empty'
+                ? 'Your browser did not pass the recording on. Add it with Choose recordings.'
+                : 'The recording could not be saved. Free some storage and share it again.'}
+            </span>
+            <button type="button" onClick={() => setShareFailed(false)} className="btn-text px-2 text-[15px]">
+              Close
+            </button>
+          </div>
+        )}
         {activeAudioSrc && !videoShown && (
           <audio
             ref={mediaRef as React.RefObject<HTMLAudioElement | null>}
@@ -1509,6 +1601,7 @@ export default function App() {
           title={shown === 'result' ? 'Add to this recording' : 'Do something else'}
           hasRecording={shown !== 'result' || canContinue}
           onTranslate={shown === 'result' && transcript && transcript.words.length > 0 ? handleAskTranslate : undefined}
+          onSummarize={shown === 'result' && transcript && transcript.words.length > 0 ? handleAskSummary : undefined}
           except={shown === 'result' && result ? result.mode : shown === 'batchDone' ? (lastSteps.at(-1) ?? 'transcribe') : 'transcribe'}
           onPick={handlePickTool}
           onClose={() => setSheet(null)}
@@ -1525,6 +1618,14 @@ export default function App() {
             .map((r) => r.translatedTo!)}
           onTranslate={handleTranslate}
           onClose={() => setTranslateAsk(null)}
+        />
+      )}
+
+      {summarizeAsk && (
+        <SummarySheet
+          replaces={[...siblings.values()].some((r) => r.summaryOf === summarizeAsk.id)}
+          onSummarize={handleSummarize}
+          onClose={() => setSummarizeAsk(null)}
         />
       )}
 

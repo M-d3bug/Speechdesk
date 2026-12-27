@@ -113,11 +113,13 @@ export const ToolsSheet: React.FC<{
   hasRecording: boolean;
   /** Present when there is text to translate. */
   onTranslate?: () => void;
+  onSummarize?: () => void;
   onPick: (mode: AppMode) => void;
   onClose: () => void;
-}> = ({title, except, hasRecording, onTranslate, onPick, onClose}) => (
+}> = ({title, except, hasRecording, onTranslate, onSummarize, onPick, onClose}) => (
   <Sheet title={title} onClose={onClose}>
     <div className="rows">
+      {onSummarize && <ActionRow label="Summarize" onClick={onSummarize} />}
       {onTranslate && <ActionRow label="Translate" onClick={onTranslate} />}
       {hasRecording &&
         TOOLS.filter((t) => t.mode !== except).map(({mode, label}) => (

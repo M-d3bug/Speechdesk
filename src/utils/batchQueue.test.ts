@@ -174,3 +174,21 @@ test('the ZIP keeps every result of a recording under a name of its own', async 
   assert.equal(new Set(names).size, names.length);
   for (const name of ['talk.mp3.srt', 'talk.mp3.whisper.srt', 'talk.mp3.fr.srt']) assert.ok(names.includes(name), name);
 });
+
+test('a summary goes into the zip as text, and not as sound', async () => {
+  const summary = {
+    id: 't::summary',
+    fileName: 'Meeting.mp3',
+    createdAt: 0,
+    mode: 'transcribe',
+    durationSec: 9,
+    words: [],
+    turns: [],
+    fillers: [],
+    summary: {text: 'They plan a visit.', points: ['Call the bank']},
+  } satisfies PipelineResult;
+  const entries = await buildBatchZipEntries([summary]);
+  assert.equal(entries.length, 1);
+  assert.match(entries[0].name, /summary\.txt$/);
+  assert.equal(entries[0].data, 'They plan a visit.\n\n- Call the bank');
+});

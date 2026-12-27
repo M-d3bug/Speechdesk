@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Ellipsis,
   Languages,
+  ListTree,
   Pencil,
   Redo2,
   Replace,
@@ -312,6 +313,7 @@ interface TranscriptScreenProps {
   showVideo?: boolean;
   onChangeShowVideo: (on: boolean) => void;
   onTranslate: () => void;
+  onSummarize: () => void;
   onTranscribeAgain: () => void;
   onBack: () => void;
   strip: React.ReactNode;
@@ -659,6 +661,15 @@ export const TranscriptScreen: React.FC<TranscriptScreenProps> = (props) => {
                   onClick={() => {
                     setSheet(null);
                     props.onTranslate();
+                  }}
+                />
+                <ActionRow
+                  icon={ListTree}
+                  label="Summarize"
+                  disabled={props.isRunning}
+                  onClick={() => {
+                    setSheet(null);
+                    props.onSummarize();
                   }}
                 />
                 <ActionRow

@@ -24,7 +24,8 @@ function byRecording(results: PipelineResult[]): Map<string, PipelineResult[]> {
   return groups;
 }
 
-export const isTranscript = (result: PipelineResult) => result.mode === 'transcribe' && !result.translatedTo;
+export const isTranscript = (result: PipelineResult) =>
+  result.mode === 'transcribe' && !result.translatedTo && !result.summary;
 
 /** One entry for each recording, in the order of the list: its transcript, or what else there is. */
 export function mainResults(results: PipelineResult[]): PipelineResult[] {
@@ -54,12 +55,14 @@ export interface ResultTab {
 
 /** The results of one recording, side by side. */
 export function resultTabs(results: PipelineResult[]): ResultTab[] {
-  const rank = (r: PipelineResult) => TAB_ORDER.indexOf(r.mode) + (r.translatedTo ? 0.5 : 0);
+  const rank = (r: PipelineResult) => TAB_ORDER.indexOf(r.mode) + (r.summary ? 0.3 : r.translatedTo ? 0.5 : 0);
   const sorted = [...results].sort((a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt);
   const severalTranscripts = results.filter(isTranscript).length > 1;
   const seen = new Map<string, number>();
   return sorted.map((r) => {
-    const label = r.translatedTo
+    const label = r.summary
+      ? 'Summary'
+      : r.translatedTo
       ? languageName(r.translatedTo)
       : severalTranscripts && r.mode === 'transcribe' && r.engineUsed
         ? ENGINE_NAMES[r.engineUsed]

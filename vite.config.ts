@@ -142,6 +142,22 @@ export default defineConfig(() => {
           display: 'standalone',
           start_url: base,
           scope: base,
+          share_target: {
+            action: `${base}share`,
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: {
+              files: [
+                {
+                  name: 'media',
+                  accept: [
+                    'audio/*', 'video/*', 'application/ogg',
+                    '.mp3', '.m4a', '.aac', '.wav', '.ogg', '.opus', '.flac', '.amr', '.mp4', '.webm', '.mov', '.mkv',
+                  ],
+                },
+              ],
+            },
+          },
           icons: [
             {
               src: `${base}pwa-192x192.png`,

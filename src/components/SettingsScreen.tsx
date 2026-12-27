@@ -1,4 +1,4 @@
-import {AudioLines, ChevronRight, Download, FileText, Gauge, HardDrive, SunMoon, type LucideIcon} from 'lucide-react';
+import {AudioLines, ChevronRight, Download, FileText, Gauge, HardDrive, ListTree, SunMoon, type LucideIcon} from 'lucide-react';
 import React, {useCallback, useEffect, useState} from 'react';
 import {deleteCachedModelEntry, listCachedModels} from '../services/cache';
 import {isMobileDevice} from '../services/device';
@@ -7,12 +7,15 @@ import type {CachedModelEntry, DeviceProfile, SubtitleWrapOptions} from '../type
 import {formatBytesCompact} from '../utils/cacheInfo';
 import {plural} from '../utils/format';
 import type {AppSettings, WorkSpeed} from '../utils/settings';
+import {summaryService} from '../utils/summary';
 import {FORMAT_OPTIONS, LANGUAGE_OPTIONS, TIMING_OPTIONS, WHISPER_SIZE_OPTIONS} from './sheets';
+import {SummaryServiceFields, useSummarySetup} from './Summary';
 import {SubtitleWrapFields} from './SubtitleWrapFields';
 import {ActionRow, DeleteButton, ScreenHeader, SelectRow, SwitchRow} from './ui';
 
 const SECTIONS = [
   {id: 'transcripts', icon: FileText, title: 'Transcripts'},
+  {id: 'summaries', icon: ListTree, title: 'Summaries'},
   {id: 'export', icon: Download, title: 'Export'},
   {id: 'speed', icon: Gauge, title: 'Speed and battery'},
   {id: 'cleanup', icon: AudioLines, title: 'Clean-up'},
@@ -139,6 +142,8 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
           />
         </>
       );
+    case 'summaries':
+      return <Summaries />;
     case 'export':
       return (
         <>
@@ -240,7 +245,7 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
           {p.onInstall && (
             <ActionRow
               label="Install on this device"
-              hint="Opens in its own window, and works offline"
+              hint="Works offline. On Android, you can also share recordings to it."
               onClick={p.onInstall}
             />
           )}
@@ -261,6 +266,19 @@ const Section: React.FC<SettingsScreenProps> = ({section, settings, onChange, ..
     default:
       return <Storage {...p} />;
   }
+};
+
+const Summaries: React.FC = () => {
+  const [setup, change] = useSummarySetup();
+  return (
+    <>
+      <SummaryServiceFields setup={setup} onChange={change} />
+      <p className="py-3 text-sm text-sub text-pretty">
+        Summaries are written online with your own key. Only the text is sent, never the recording.{' '}
+        {summaryService(setup.service).note}
+      </p>
+    </>
+  );
 };
 
 const Storage: React.FC<
@@ -323,7 +341,7 @@ const Storage: React.FC<
         <span className="min-w-[180px] flex-1">
           <span className="block font-medium">Delete everything</span>
           <span className="block text-sm text-sub">
-            All models and saved recordings, {storageMB.toLocaleString('en')} MB
+            All models, saved recordings and keys, {storageMB.toLocaleString('en')} MB
           </span>
         </span>
         <DeleteButton

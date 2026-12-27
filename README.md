@@ -1,6 +1,6 @@
 # Speechdesk
 
-A fast, local-first web app for audio and video transcription and speech cleanup. Everything runs directly in your browser using WebGPU or WASM—your media never leaves your device, and it can be installed as an offline PWA.
+A fast, local-first web app for audio and video transcription and speech cleanup. Everything runs directly in your browser using WebGPU or WASM—your media never leaves your device, and it can be installed as an offline PWA. Summaries are the one exception: they send the text of a transcript to a service you choose, with your own key.
 
 ## Features
 

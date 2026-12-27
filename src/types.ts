@@ -33,6 +33,11 @@ export interface LanguageCandidate {
   probability: number;
 }
 
+export interface Summary {
+  text: string;
+  points: string[];
+}
+
 export interface PipelineResult {
   id: string;
   /** Shared by everything made from the same added file. */
@@ -40,6 +45,9 @@ export interface PipelineResult {
   /** Set on translations: the language they are in, and the transcript they were made from. */
   translatedTo?: string;
   translationOf?: string;
+  /** Set on summaries, with the transcript they were made from. */
+  summary?: Summary;
+  summaryOf?: string;
   fileName: string;
   createdAt: number;
   mode: AppMode;

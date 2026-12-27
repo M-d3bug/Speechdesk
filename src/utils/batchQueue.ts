@@ -1,6 +1,7 @@
 import type {AppMode, BatchQueueItem, PipelineResult} from '../types';
 import {exportTranscript, getActiveFillers} from './audioMath';
 import {addCuts} from './cutTime';
+import {summaryToText} from './summary';
 import {fileIdentityKey, type ZipInputEntry} from './zipExport';
 
 let seqCounter = 0;
@@ -52,7 +53,11 @@ export function buildCombinedTranscript(results: PipelineResult[]): string {
 
 /** Without the ending: "talk.mp3", or "talk.mp3.fr" for its French translation. */
 export const exportName = (result: PipelineResult) =>
-  result.translatedTo ? `${result.fileName}.${result.translatedTo}` : result.fileName;
+  result.summary
+    ? `${result.fileName}.summary`
+    : result.translatedTo
+      ? `${result.fileName}.${result.translatedTo}`
+      : result.fileName;
 
 export async function buildBatchZipEntries(
   results: PipelineResult[],
@@ -69,7 +74,9 @@ export async function buildBatchZipEntries(
   };
 
   for (const r of results) {
-    if (r.mode === 'transcribe') {
+    if (r.summary) {
+      entries.push({name: `${unique(exportName(r))}.txt`, data: summaryToText(r.summary)});
+    } else if (r.mode === 'transcribe') {
       const name = unique(exportName(r), r.engineUsed);
       for (const fmt of ['txt', 'srt', 'vtt', 'json', 'csv', 'md', 'ass', 'lrc'] as const) {
         entries.push({name: `${name}.${fmt}`, data: exportTranscript(r, fmt)});

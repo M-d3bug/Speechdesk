@@ -4,6 +4,7 @@ import {ExpirationPlugin} from 'workbox-expiration';
 import {cleanupOutdatedCaches, precacheAndRoute} from 'workbox-precaching';
 import {registerRoute} from 'workbox-routing';
 import {CacheFirst} from 'workbox-strategies';
+import {keepSharedFiles} from './utils/sharedFiles';
 
 declare const self: ServiceWorkerGlobalScope & {
   __WB_MANIFEST: Array<{url: string; revision: string | null}>;
@@ -31,6 +32,17 @@ self.addEventListener('notificationclick', (event) => {
       }
       return undefined;
     }),
+  );
+});
+
+// Android's share menu sends the files here. The page then picks them up.
+self.addEventListener('fetch', (event) => {
+  const {request} = event;
+  if (request.method !== 'POST' || request.url !== new URL('share', self.registration.scope).href) return;
+  event.respondWith(
+    keepSharedFiles(request).then((outcome) =>
+      Response.redirect(new URL(`?shared=${outcome}`, self.registration.scope).href, 303),
+    ),
   );
 });
 
