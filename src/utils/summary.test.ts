@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {parseSetup, parseSummary, secondsToWait, splitText, summaryService, summaryToText} from './summary';
+import {charLimit, DEVICE_QUESTIONS, dropUnfinished, ON_DEVICE, parseSetup, parseSummary, secondsToWait, splitText, summaryService, summaryToText} from './summary';
 
 test('reads a summary written as asked', () => {
   const made = parseSummary('They plan a visit. It is on Friday.\n\n- Call the bank\n- Bring 3 papers');
@@ -53,4 +53,29 @@ test('a damaged or unknown setup starts anew', () => {
   assert.equal(parseSetup('{oops').service, 'gemini');
   assert.equal(parseSetup('{"service":"gone"}').service, 'gemini');
   assert.equal(parseSetup('{"service":"groq"}').service, 'groq');
+});
+
+test('the model on this device needs no key and is remembered', () => {
+  assert.equal(parseSetup('{"service":"device"}').service, ON_DEVICE);
+});
+
+test('Arabic and Chinese get smaller parts', () => {
+  assert.equal(charLimit('We meet on Friday, “maybe”.', 1000), 1000);
+  assert.equal(charLimit('نلتقي يوم الجمعة صباحا', 1000), 400);
+});
+
+test('asks the small model one thing at a time, in the right language', () => {
+  const q = DEVICE_QUESTIONS('French');
+  assert.match(q.summary('Bonjour'), /Bonjour\n\nSummarize .*Write in French\.$/s);
+  assert.match(q.points, /^Now list .*Write in French\.$/);
+  assert.doesNotMatch(DEVICE_QUESTIONS('').points, /Write in/);
+});
+
+test('cleans up after a small model', () => {
+  const {text, points} = parseSummary('Résumé : On part lundi.\n\n- Lundi\n- À 8 h\n- Lundi\n-\n');
+  assert.equal(text, 'On part lundi.');
+  assert.deepEqual(points, ['Lundi', 'À 8 h']);
+  assert.equal(dropUnfinished('It costs 3.50 euros. Then th'), 'It costs 3.50 euros.');
+  assert.equal(dropUnfinished('- One\n- Tw'), '- One\n');
+  assert.equal(dropUnfinished('no end'), 'no end');
 });

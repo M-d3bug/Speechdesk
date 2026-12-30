@@ -25,18 +25,27 @@ export async function getStorageUsageMB(): Promise<number> {
   }
 }
 
+type OnProgress = (loaded: number, total: number) => void;
+
 export async function fetchWithModelCache(
   url: string,
-  onProgress?: (loaded: number, total: number) => void,
+  onProgress?: OnProgress,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
+  const buf = await (await savedModel(url, onProgress, signal)).arrayBuffer();
+  onProgress?.(buf.byteLength, buf.byteLength);
+  return buf;
+}
+
+/** Leaves the model in storage, to be read from there piece by piece. */
+export async function downloadModel(url: string, onProgress: OnProgress, signal: AbortSignal): Promise<Blob> {
+  return (await savedModel(url, onProgress, signal)).blob();
+}
+
+async function savedModel(url: string, onProgress?: OnProgress, signal?: AbortSignal): Promise<Response> {
   const cache = await caches.open(MODEL_CACHE_NAME);
   const cached = await cache.match(url);
-  if (cached) {
-    const buf = await cached.arrayBuffer();
-    onProgress?.(buf.byteLength, buf.byteLength);
-    return buf;
-  }
+  if (cached) return cached;
 
   const res = await resumableFetch(url, {signal});
   if (!res.ok || !res.body) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
@@ -61,7 +70,7 @@ export async function fetchWithModelCache(
   await cache.put(url, new Response(counted, {headers: res.headers}));
   const saved = await cache.match(url);
   if (!saved) throw new Error('This browser could not save the model. Free some storage and try again.');
-  return saved.arrayBuffer();
+  return saved;
 }
 
 export async function removeFromModelCache(url: string): Promise<void> {

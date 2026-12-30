@@ -83,7 +83,7 @@ if (import.meta.env.PROD) {
     event.respondWith(
       (async () => {
         const isRuntime =
-          url.pathname.includes('/ort/') || url.pathname.includes('/ant-web/');
+          url.pathname.includes('/ort/') || url.pathname.includes('/ant-web/') || url.pathname.includes('/wllama');
         const cached = await caches.match(req, {ignoreSearch: req.mode === 'navigate'});
         if (cached) {
           return withIsolationHeaders(cached);
@@ -97,7 +97,8 @@ if (import.meta.env.PROD) {
           return withIsolationHeaders(res);
         } catch {
           if (req.mode === 'navigate') {
-            const shell = await caches.match('index.html');
+            // It is saved with its version behind a question mark
+            const shell = await caches.match('index.html', {ignoreSearch: true});
             if (shell) return withIsolationHeaders(shell);
           }
           throw new Error('Network unavailable and asset not cached.');

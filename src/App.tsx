@@ -93,7 +93,7 @@ import {
 } from './utils/settings';
 import {takeSharedFiles, type ShareOutcome} from './utils/sharedFiles';
 import {resolveShortcutAction} from './utils/shortcuts';
-import {type SummarySetup, summaryToText} from './utils/summary';
+import {ON_DEVICE, type SummarySetup, summaryToText} from './utils/summary';
 import {
   type HistoryStack,
   createHistory,
@@ -773,13 +773,13 @@ export default function App() {
     if (transcript) setSummarizeAsk(latestOf(transcript));
   };
 
+  const languageOf = async ({language, words}: PipelineResult) =>
+    toTranslationLanguage(language) ?? (await guessLanguage(words.map((w) => w.text).join(' ')));
+
   const handleAskTranslate = async () => {
     setSheet(null);
     if (!transcript) return;
-    const from =
-      toTranslationLanguage(transcript.language) ??
-      (await guessLanguage(transcript.words.map((w) => w.text).join(' '))) ??
-      'en';
+    const from = (await languageOf(transcript)) ?? 'en';
     const own = toTranslationLanguage(navigator.language.split('-')[0]);
     const to = [settings.translateTo, own, 'en', 'fr'].find((code) => code && code !== from)!;
     setTranslateAsk({transcript, from, to, sizes: await loadModelSizes()});
@@ -846,27 +846,32 @@ export default function App() {
     const source = summarizeAsk;
     setSummarizeAsk(null);
     if (!source) return;
-    void runTextJob(source, 'Summary', async (report, signal) => ({
-      id: `${source.id}::summary`,
-      recordingId: recordingOf(source),
-      fileName: source.fileName,
-      mode: 'transcribe',
-      durationSec: source.durationSec,
-      words: [],
-      turns: [],
-      fillers: [],
-      outputWavBlob: source.outputWavBlob,
-      cuts: source.cuts,
-      summaryOf: source.id,
-      summary: await summarize(
-        exportTranscript(source, 'txt'),
-        setup,
-        setup.language && languageName(setup.language),
-        report,
-        signal,
-      ),
-      createdAt: Date.now(),
-    }));
+    void runTextJob(source, 'Summary', async (report, signal) => {
+      // The small model on this device has to be told which language that is
+      const language = setup.language || (setup.service === ON_DEVICE && (await languageOf(source))) || '';
+      return {
+        id: `${source.id}::summary`,
+        recordingId: recordingOf(source),
+        fileName: source.fileName,
+        mode: 'transcribe',
+        durationSec: source.durationSec,
+        words: [],
+        turns: [],
+        fillers: [],
+        outputWavBlob: source.outputWavBlob,
+        cuts: source.cuts,
+        summaryOf: source.id,
+        summary: await summarize(
+          exportTranscript(source, 'txt'),
+          setup,
+          language && languageName(language),
+          runProfile.threads,
+          report,
+          signal,
+        ),
+        createdAt: Date.now(),
+      };
+    });
   };
 
   const handleClearHistory = async () => {

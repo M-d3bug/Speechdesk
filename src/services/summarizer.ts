@@ -2,6 +2,8 @@ import type {Summary} from '../types';
 import {
   type SummaryService,
   type SummarySetup,
+  charLimit,
+  ON_DEVICE,
   parseSetup,
   parseSummary,
   partPrompt,
@@ -171,14 +173,19 @@ async function ask(
   }
 }
 
-/** Only the text is sent, straight from this device to the service. */
+/** With a service, only the text is sent, straight from this device. */
 export async function summarize(
   text: string,
   setup: SummarySetup,
   language: string,
+  threads: number,
   onProgress: (text: string) => void,
   signal: AbortSignal,
 ): Promise<Summary> {
+  if (setup.service === ON_DEVICE) {
+    const {summarizeOnDevice} = await import('./deviceSummarizer');
+    return summarizeOnDevice(text, language, threads, onProgress, signal);
+  }
   const service = summaryService(setup.service);
   const access = setup.connected[setup.service]!;
   const askFor = (doing: string, instructions: string, content: string) => {
@@ -186,9 +193,7 @@ export async function summarize(
     return ask(service, access, instructions, content, () => onProgress(`${doing}, waiting for ${service.name}`), signal);
   };
 
-  // Scripts such as Arabic or Chinese use up a limit about twice as fast
-  const others = text.match(/[^\x00-\u024f\u2000-\u206f]/g)?.length ?? 0;
-  const maxChars = others > text.length / 3 ? service.maxChars * 0.4 : service.maxChars;
+  const maxChars = charLimit(text, service.maxChars);
 
   let material = text;
   let fromNotes = false;

@@ -3,11 +3,11 @@ import React, {useState} from 'react';
 import {findModels, loadSummarySetup, saveSummarySetup} from '../services/summarizer';
 import type {PipelineResult} from '../types';
 import {displayName} from '../utils/format';
-import {SUMMARY_SERVICES, type SummarySetup, summaryService, summaryToText} from '../utils/summary';
+import {ON_DEVICE, SUMMARY_SERVICES, type SummarySetup, summaryService, summaryToText} from '../utils/summary';
 import {TRANSLATION_LANGUAGES} from '../utils/translation';
 import {Footer, IconButton, ScreenHeader, SelectRow, Sheet} from './ui';
 
-const SERVICE_OPTIONS = SUMMARY_SERVICES.map((s) => [s.id, s.label] as const);
+const SERVICE_OPTIONS = [...SUMMARY_SERVICES.map((s) => [s.id, s.label] as const), [ON_DEVICE, 'On this device'] as const];
 const LANGUAGE_CHOICES = [['', 'Same as the recording'] as const, ...TRANSLATION_LANGUAGES];
 
 export function useSummarySetup() {
@@ -21,16 +21,38 @@ export function useSummarySetup() {
   ] as const;
 }
 
+/** What happens to the text, in a sentence or two. */
+export function privacyNote(id: SummarySetup['service']): string {
+  if (id === ON_DEVICE) {
+    return 'Nothing leaves this device. Downloads 219 MB the first time. The model is small, so check names and numbers.';
+  }
+  const {company, note = ''} = summaryService(id);
+  return `Sends the text to ${company}, not the recording. ${note}`;
+}
+
 /** Which service writes the summaries, and the person's own key for it. */
 export const SummaryServiceFields: React.FC<{setup: SummarySetup; onChange: (setup: SummarySetup) => void}> = ({
   setup,
   onChange,
 }) => {
-  const service = summaryService(setup.service);
-  const access = setup.connected[service.id];
   const [key, setKey] = useState('');
   const [isChecking, setIsChecking] = useState(false);
   const [error, setError] = useState('');
+
+  const chooseService = (id: SummarySetup['service']) => {
+    setKey('');
+    setError('');
+    onChange({...setup, service: id});
+  };
+  if (setup.service === ON_DEVICE) {
+    return (
+      <div className="rows">
+        <SelectRow label="Service" value={setup.service} options={SERVICE_OPTIONS} onChange={chooseService} />
+      </div>
+    );
+  }
+  const service = summaryService(setup.service);
+  const access = setup.connected[service.id];
 
   const connect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,16 +72,7 @@ export const SummaryServiceFields: React.FC<{setup: SummarySetup; onChange: (set
   return (
     <>
       <fieldset disabled={isChecking} className="rows">
-        <SelectRow
-          label="Service"
-          value={setup.service}
-          options={SERVICE_OPTIONS}
-          onChange={(id) => {
-            setKey('');
-            setError('');
-            onChange({...setup, service: id});
-          }}
-        />
+        <SelectRow label="Service" value={setup.service} options={SERVICE_OPTIONS} onChange={chooseService} />
         {access && (
           <>
             <SelectRow
@@ -131,11 +144,11 @@ export const SummarySheet: React.FC<{
   onClose: () => void;
 }> = ({replaces, onSummarize, onClose}) => {
   const [setup, change] = useSummarySetup();
-  const service = summaryService(setup.service);
+  const isReady = setup.service === ON_DEVICE || setup.connected[setup.service];
   return (
     <Sheet title="Summarize" onClose={onClose}>
       <SummaryServiceFields setup={setup} onChange={change} />
-      {setup.connected[service.id] && (
+      {isReady && (
         <>
           <div className="rows border-t border-line">
             <SelectRow
@@ -146,7 +159,7 @@ export const SummarySheet: React.FC<{
             />
           </div>
           <p className="py-3 text-sm text-sub text-pretty">
-            Sends the text to {service.company}, not the recording. {service.note}
+            {privacyNote(setup.service)}
             {replaces && ' Replaces the summary you have.'}
           </p>
           <button type="button" onClick={() => onSummarize(setup)} className="btn btn-primary w-full">

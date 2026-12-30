@@ -107,8 +107,11 @@ export const SUMMARY_SERVICES: SummaryService[] = [
 
 export const summaryService = (id: SummaryServiceId) => SUMMARY_SERVICES.find((s) => s.id === id)!;
 
+/** The small model that needs no service and no key. */
+export const ON_DEVICE = 'device';
+
 export interface SummarySetup {
-  service: SummaryServiceId;
+  service: SummaryServiceId | typeof ON_DEVICE;
   /** For each service that has a key: the key, the models it can use and the one chosen. */
   connected: Partial<Record<SummaryServiceId, {key: string; models: string[]; model: string}>>;
   /** The language to write in, or '' for the language of the recording. */
@@ -120,11 +123,17 @@ export const EMPTY_SETUP: SummarySetup = {service: 'gemini', connected: {}, lang
 export function parseSetup(raw: string | null): SummarySetup {
   try {
     const saved = JSON.parse(raw ?? '{}') as Partial<SummarySetup>;
-    if (!SUMMARY_SERVICES.some((s) => s.id === saved.service)) return EMPTY_SETUP;
+    if (saved.service !== ON_DEVICE && !SUMMARY_SERVICES.some((s) => s.id === saved.service)) return EMPTY_SETUP;
     return {...EMPTY_SETUP, ...saved};
   } catch {
     return EMPTY_SETUP;
   }
+}
+
+/** Scripts such as Arabic or Chinese use up a limit about twice as fast. */
+export function charLimit(text: string, maxChars: number): number {
+  const others = text.match(/[^\x00-\u024f\u2000-\u206f]/g)?.length ?? 0;
+  return others > text.length / 3 ? maxChars * 0.4 : maxChars;
 }
 
 /** Cuts between lines, or inside a line that is too long by itself. */
@@ -158,6 +167,20 @@ export const summaryPrompt = (language: string, fromNotes: boolean) =>
   'First write a short summary of 2 to 4 sentences, as plain text. Then leave an empty line and list the 3 to 8 key points, ' +
   `one per line, each starting with "- ". No headings, no bold text and nothing else. ${inLanguage(language)} ${RULES}`;
 
+/** The small model follows one short question at a time better than a list of rules. */
+export const DEVICE_QUESTIONS = (language: string) => {
+  const write = language ? ` Write in ${language}.` : '';
+  const points = `list the most important points as short bullet points, each starting with "- ".${write}`;
+  return {
+    notes: (part: string) => `Transcript:\n${part}\n\nFrom this transcript, ${points}`,
+    summary: (text: string) => `Transcript:\n${text}\n\nSummarize this transcript in 2 or 3 sentences.${write}`,
+    points: `Now ${points}`,
+  };
+};
+
+/** Drops the unfinished end of an answer that ran out of room. */
+export const dropUnfinished = (answer: string) => /^[\s\S]*(?:[.!?。؟](?=\s|$)|\n)/.exec(answer)?.[0] ?? answer;
+
 const plain = (line: string) =>
   line
     .replace(/\*\*|__/g, '')
@@ -171,13 +194,16 @@ export function parseSummary(answer: string): Summary {
   for (const raw of answer.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')) {
     const line = raw.trim();
     const point = /^(?:[-*•–]|\d{1,2}[.)])\s+(.+)/.exec(line);
+    if (/^[-*•–]?$/.test(line)) continue;
     if (point) points.push(plain(point[1]));
     // A heading, such as "## Summary" or "**Key points:**"
-    else if (line && !/^#/.test(line) && !/^(\*\*|__).{1,40}(\*\*|__):?$/.test(line) && !/^[^.!?。]{1,40}:$/.test(line)) {
+    else if (!/^#/.test(line) && !/^(\*\*|__).{1,40}(\*\*|__):?$/.test(line) && !/^[^.!?。]{1,40}:$/.test(line)) {
       text.push(plain(line));
     }
   }
-  return {text: text.join('\n\n'), points};
+  const label = /^(?:summary|résumé|resume|zusammenfassung|resumen|riassunto|resumo|ملخص|الملخص)\s*:\s*/i;
+  // Small models like to say the same thing twice
+  return {text: text.join('\n\n').replace(label, ''), points: [...new Set(points)]};
 }
 
 export const summaryToText = ({text, points}: Summary) =>

@@ -21,6 +21,8 @@
     "@litertjs/core": "^2.6.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
+    "@wllama/wllama": "4.1.0",
+    "@wllama/wllama-compat": "4.1.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "franc": "^6.2.0",

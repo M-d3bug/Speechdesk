@@ -7,9 +7,8 @@ import type {CachedModelEntry, DeviceProfile, SubtitleWrapOptions} from '../type
 import {formatBytesCompact} from '../utils/cacheInfo';
 import {plural} from '../utils/format';
 import type {AppSettings, WorkSpeed} from '../utils/settings';
-import {summaryService} from '../utils/summary';
 import {FORMAT_OPTIONS, LANGUAGE_OPTIONS, TIMING_OPTIONS, WHISPER_SIZE_OPTIONS} from './sheets';
-import {SummaryServiceFields, useSummarySetup} from './Summary';
+import {privacyNote, SummaryServiceFields, useSummarySetup} from './Summary';
 import {SubtitleWrapFields} from './SubtitleWrapFields';
 import {ActionRow, DeleteButton, ScreenHeader, SelectRow, SwitchRow} from './ui';
 
@@ -274,8 +273,7 @@ const Summaries: React.FC = () => {
     <>
       <SummaryServiceFields setup={setup} onChange={change} />
       <p className="py-3 text-sm text-sub text-pretty">
-        Summaries are written online with your own key. Only the text is sent, never the recording.{' '}
-        {summaryService(setup.service).note}
+        {privacyNote(setup.service)}
       </p>
     </>
   );

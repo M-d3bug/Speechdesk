@@ -12,6 +12,9 @@ export function classifyCachedUrl(url: string): {id: string; label: string} {
   if (lower.includes('firefox-translations') || lower.includes('bergamot')) {
     return {id: 'translation', label: 'Translation languages'};
   }
+  if (lower.includes('lfm2.5') || lower.includes('wllama')) {
+    return {id: 'summaries', label: 'Summaries'};
+  }
   if (lower.includes('/voz') || lower.includes('voz-')) {
     return {id: 'ant-voz', label: 'Voz (Fast European ASR)'};
   }
